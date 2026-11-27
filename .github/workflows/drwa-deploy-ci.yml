@@ -1,0 +1,130 @@
+name: DRWA deploy dependency CI
+
+on:
+  push:
+    branches:
+      - drwa/sp2/sp2-13-deploy-ef8
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  conventional:
+    # Manual dispatch is limited to the same repository and development ref.
+    if: github.repository == 'xorewa/mx-chain-deploy-go' && github.ref == 'refs/heads/drwa/sp2/sp2-13-deploy-ef8'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      GOENV: 'off'
+      GOWORK: 'off'
+      GOFLAGS: '-mod=readonly -buildvcs=false'
+      GOMAXPROCS: '2'
+      CGO_ENABLED: '1'
+      GOTELEMETRY: 'off'
+      GOPROXY: 'https://proxy.golang.org'
+      GONOPROXY: 'none'
+      GOSUMDB: 'sum.golang.org'
+      GOVCS: '*:off'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version: '1.26.2'
+          check-latest: false
+          cache: false
+      - name: Verify the branch's pinned toolchain and dependency locks
+        run: |
+          set -euo pipefail
+          test "$(go version)" = 'go version go1.26.2 linux/amd64'
+          sha256sum -c <<'LOCKS'
+          d105393ad08f21434fe3a8254f5012869bfcd27c55edcdc883ab53580217b189  go.mod
+          fa3f8890302a1f2086ca5eee7e4ce786f37ef1460073eb6910b29a21563f2768  go.sum
+          LOCKS
+      - name: Resolve and verify pinned Go modules
+        run: |
+          set -euo pipefail
+          go mod download
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
+      - name: Establish isolated offline execution
+        # Fail closed if this runner's existing security policy denies namespaces.
+        # Never change runner-wide kernel settings or fall back to networked tests.
+        run: unshare --user --map-root-user --net -- true
+      - name: Build and vet (compile and static analysis only)
+        env:
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+        run: |
+          set -euo pipefail
+          unshare --user --map-root-user --net -- bash -euo pipefail -c '
+            go build -p=2 ./...
+            go vet -p=2 ./...
+          '
+      # Existing ordinary arithmetic, conversions, temp-file I/O, in-memory
+      # generator fixtures and public DTO unit tests only. No filegen CLI,
+      # localnet qualification, node launch, credential input or deployment.
+      - name: Existing ordinary unit tests (normal and race)
+        env:
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+        run: |
+          set -euo pipefail
+          unshare --user --map-root-user --net -- bash -s <<'OFFLINE'
+          set -euo pipefail
+          receipts=$(mktemp -d)
+          trap 'rm -rf -- "$receipts"' EXIT
+          for mode in normal race; do
+            flags=()
+            if [[ "$mode" == race ]]; then flags=(-race); fi
+            for package in check core generate plugins; do
+              case "$package" in
+                check) roots='TestInitialAccountsChecker_CheckInitialAccountsSupplyMismatch|TestInitialAccountsChecker_CheckInitialAccountsTotalSupplyMismatch|TestInitialAccountsChecker_CheckInitialAccountsStakingValueNotAMultiple|TestInitialAccountsChecker_CheckInitialAccountsDelegationError|TestInitialAccountsChecker_CheckInitialAccountsNegativeSupply|TestInitialAccountsChecker_CheckInitialAccountsNegativeBalance|TestInitialAccountsChecker_CheckInitialAccountsNegativeStakingValue|TestInitialAccountsChecker_CheckInitialAccountsNegativeDelegationValue|TestInitialAccountsChecker_CheckInitialAccountsShouldWork' ;;
+                core) roots='TestConvertToPositiveBigInt_NotANumber|TestConvertToPositiveBigInt_NegativeNumber|TestConvertToPositiveBigInt_ShouldWork|TestGenerateSCAddress_ShouldWork|TestQualSP213OrdinaryConfigIOErrors|TestQualSP213OrdinaryConfigDecimalPrecision|TestQualSP213OrdinaryConfigJSONRoundTrip' ;;
+                generate) roots='TestDelegatedStakingGenerator_GenerateShouldWork|TestDelegatedStakingGenerator_GenerateWithRichestAccountShouldWork|TestDirectStakingGenerator_GenerateShouldWork|TestDirectStakingGenerator_GenerateWithRichestAccountShouldWork|TestMixedStakingGenerator_GenerateShouldWork|TestMixedStakingGenerator_GenerateWithRichestAccountShouldWork|TestValidatorKeyGenerator_GenerateKeysShouldWork|TestWalletKeyGenerator_GenerateKeysShouldWork|TestWalletKeyGenerator_GenerateKeysWithOneBlsKeyShouldWork|TestWalletKeyGenerator_GenerateAdditionalKeysShouldWork' ;;
+                plugins) roots='TestQualNodesConfig' ;;
+              esac
+              events="$receipts/$mode-$package.json"
+              status=0
+              go test -json -count=1 -p=2 "${flags[@]}" -run "^($roots)$" "./$package" > "$events" || status=$?
+              python3 - "$events" "$mode" "$package" "$roots" "$status" <<'VERIFY'
+          import collections, json, pathlib, sys
+          path, mode, package, roots, status = sys.argv[1:]
+          expected = set(roots.split('|'))
+          import_path = 'github.com/multiversx/mx-chain-deploy-go/' + package
+          runs, passes = collections.Counter(), collections.Counter()
+          terminal = []
+          subtests = 0
+          invalid = int(status) != 0
+          for line in pathlib.Path(path).read_text().splitlines():
+              event = json.loads(line)
+              action, test = event.get('Action'), event.get('Test')
+              if test is not None:
+                  root = test.split('/', 1)[0]
+                  invalid |= event.get('Package') != import_path or root not in expected or action in ('fail', 'skip')
+                  if '/' in test:
+                      subtests += action == 'pass'
+                  elif action == 'run':
+                      runs[test] += 1
+                  elif action == 'pass':
+                      passes[test] += 1
+              elif event.get('Package') == import_path and action in ('pass', 'fail', 'skip'):
+                  terminal.append(action)
+          wanted = collections.Counter({root: 1 for root in expected})
+          invalid |= runs != wanted or passes != wanted or terminal != ['pass']
+          print(f'{mode} {package}: {sum(passes.values())}/{len(expected)} roots, {subtests} subtest passes')
+          if invalid:
+              raise SystemExit('ordinary unit checks failed or selected root census did not match')
+          VERIFY
+            done
+          done
+          OFFLINE
+      - name: Verify no tracked or untracked repository files changed
+        if: always()
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- go.mod go.sum
+          test -z "$(git status --porcelain --untracked-files=all)"

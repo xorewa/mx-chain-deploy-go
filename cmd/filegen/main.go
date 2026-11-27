@@ -176,6 +176,15 @@ func main() {
 	app.Usage = "This binary will generate genesis json and pem files" +
 		" files, to be used in mass deployment"
 	app.Flags = []cli.Flag{
+		nodeConfigFlag,
+		epochConfigFlag,
+		outputRollbackEpochFlag,
+		validateOnlyFlag,
+		economicsConfigFlag,
+		loopbackOnlyFlag,
+		nodeP2PConfigFlag,
+		seednodeP2PConfigFlag,
+		nodePreferencesFlag,
 		outputDirectoryFlag,
 		totalSupply,
 		nodePrice,
@@ -219,6 +228,20 @@ func main() {
 
 func generate(ctx *cli.Context) error {
 	var err error
+	localnet, err := loadLocalnetConfiguration(ctx)
+	if err != nil {
+		return err
+	}
+	if ctx.GlobalBool(validateOnlyFlag.Name) {
+		if localnet == nil {
+			return errors.New("validate-only requires explicit node and epoch configurations")
+		}
+		directory := ctx.GlobalString(outputDirectoryFlag.Name)
+		if err = localnet.validateGenerated(directory); err != nil {
+			return err
+		}
+		return localnet.validateGenesis(directory, ctx.GlobalString(economicsConfigFlag.Name))
+	}
 
 	startTime := time.Now()
 	outputDirectory := ctx.GlobalString(outputDirectoryFlag.Name)
@@ -251,6 +274,9 @@ func generate(ctx *cli.Context) error {
 	numShardValidators := numOfShardsValue * numValidatorsOnAShard
 	numValidatorsOnMeta := int(math.Ceil(float64(metachainConsensusGroupSizeValue) * (1 + hysteresisValue)))
 	numValidators := numShardValidators + numValidatorsOnMeta
+	if localnet != nil {
+		numValidators = localnet.validatorCount
+	}
 	numObservers := numOfShardsValue*numOfObserversPerShardValue + numOfMetachainObserversValue
 
 	invalidNumPrivPubKey := numValidators < 1 ||
@@ -366,6 +392,11 @@ func generate(ctx *cli.Context) error {
 	err = outputHandler.WriteData(*generatedOutput)
 	if err != nil {
 		return err
+	}
+	if localnet != nil {
+		if err = localnet.validateGenerated(outputDirectory); err != nil {
+			return err
+		}
 	}
 
 	log.Info("elapsed time", "value", time.Since(startTime))

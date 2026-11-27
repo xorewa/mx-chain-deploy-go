@@ -6,6 +6,8 @@ import (
 
 	mxCore "github.com/multiversx/mx-chain-core-go/core"
 	"github.com/multiversx/mx-chain-go/config"
+	epochStart "github.com/multiversx/mx-chain-go/epochStart/bootstrap/disabled"
+	"github.com/multiversx/mx-chain-go/genesis/process/disabled"
 	"github.com/multiversx/mx-chain-go/process"
 	"github.com/multiversx/mx-chain-go/process/mock"
 	"github.com/multiversx/mx-chain-go/process/smartContract/hooks"
@@ -72,6 +74,8 @@ func generateBlockchainHook(converter mxCore.PubkeyConverter) (process.BlockChai
 	builtInFuncs := vmcommonBuiltInFunctions.NewBuiltInFunctionContainer()
 	datapool := dataRetrieverMock.NewPoolsHolderMock()
 	arg := hooks.ArgBlockChainHook{
+		EpochStartTrigger:     epochStart.NewEpochStartTrigger(),
+		RoundHandler:          &disabled.RoundHandler{},
 		Accounts:              &mockState.AccountsStub{},
 		PubkeyConv:            converter,
 		StorageService:        genericMocks.NewChainStorerMock(0),
