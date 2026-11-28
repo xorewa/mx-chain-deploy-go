@@ -13,7 +13,7 @@ jobs:
   conventional:
     # Manual dispatch is limited to the same repository and development ref.
     if: github.repository == 'xorewa/mx-chain-deploy-go' && github.ref == 'refs/heads/drwa/sp2/sp2-13-deploy-ef8'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     env:
       GOTOOLCHAIN: local
