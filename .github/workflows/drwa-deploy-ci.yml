@@ -33,13 +33,13 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
         with:
-          go-version: '1.26.2'
+          go-version: '1.26.11'
           check-latest: false
           cache: false
       - name: Verify the branch's pinned toolchain and dependency locks
         run: |
           set -euo pipefail
-          test "$(go version)" = 'go version go1.26.2 linux/amd64'
+          test "$(go version)" = 'go version go1.26.11 linux/amd64'
           sha256sum -c <<'LOCKS'
           d105393ad08f21434fe3a8254f5012869bfcd27c55edcdc883ab53580217b189  go.mod
           fa3f8890302a1f2086ca5eee7e4ce786f37ef1460073eb6910b29a21563f2768  go.sum
