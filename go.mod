@@ -167,7 +167,7 @@ require (
 	lukechampine.com/blake3 v1.4.1 // indirect
 )
 
-replace github.com/multiversx/mx-chain-go => github.com/xorewa/mx-chain-go v0.0.0-20261130025252-c59b666a910c
+replace github.com/multiversx/mx-chain-go => github.com/xorewa/mx-chain-go v0.0.0-20261130132447-5b08c132d35c
 
 replace github.com/multiversx/mx-chain-vm-go => github.com/multiversx/mx-chain-vm-go v1.5.52
 

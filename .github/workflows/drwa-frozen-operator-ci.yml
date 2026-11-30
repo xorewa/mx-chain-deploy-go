@@ -1,0 +1,34 @@
+name: DRWA frozen operator source CI
+
+on:
+  push:
+    branches:
+      - drwa/sp2/sp2-13-deploy-ef8
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-and-manifest:
+    if: github.repository == 'xorewa/mx-chain-deploy-go' && github.ref == 'refs/heads/drwa/sp2/sp2-13-deploy-ef8'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Establish isolated offline execution
+        run: unshare --user --map-root-user --net -- true
+      - name: Check source syntax and package-relative frozen manifest
+        # No runtime launch, service requests, downloads, or admission claims.
+        run: |
+          set -euo pipefail
+          unshare --user --map-root-user --net -- bash -euo pipefail -c '
+            python3 --version
+            node --version
+            python3 -m unittest discover -s operator/localnet -p "test_*.py" -v
+            node --check operator/localnet/sdk_read_l8.cjs
+          '
