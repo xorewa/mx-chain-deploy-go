@@ -231,13 +231,21 @@ sys.stderr.write("TermUI pane did not show the shard-1 observer: " + command.std
 sys.exit(1)
 '''
 
+def mountinfo_path(field):
+    """Decode exactly the four Linux proc mountinfo pathname escapes, once."""
+    return re.sub(r"\\(?:040|011|012|134)", lambda m: chr(int(m[0][1:], 8)), field)
+
+
 CHECKER = r'''
-import json, os, sys, time
+import json, os, re, sys, time
+def mountinfo_path(field):
+    """Decode exactly the four Linux proc mountinfo pathname escapes, once."""
+    return re.sub(r"\\(?:040|011|012|134)", lambda m: chr(int(m[0][1:], 8)), field)
 spec = json.load(open(sys.argv[1])); RELEASE = spec["release"]; problems = []; mine = None
 def mounts():
     rows = {}
     for line in open("/proc/self/mountinfo"):
-        f = line.split(" "); rows[f[4]] = (int(f[0]), f[5].split(","))
+        f = line.split(" "); rows[mountinfo_path(f[4])] = (int(f[0]), f[5].split(","))
     return rows
 def mount_of(path, rows):
     p = path
@@ -407,7 +415,7 @@ def publisher(stop, bwrap_pid, roles, facts, adm, staging, log, selftest):
             if start <= outer < start + count: return inside + outer - start
         raise ValueError("unmapped id")
     def mount_id(proc, path):
-        hits = [int(l.split(" ")[0]) for l in (proc / "mountinfo").read_text().splitlines() if l.split(" ")[4] == path]
+        hits = [int(l.split(" ")[0]) for l in (proc / "mountinfo").read_text().splitlines() if mountinfo_path(l.split(" ")[4]) == path]
         if len(hits) != 1: raise ValueError("expected exactly one mount at " + path)
         return hits[0]
     while not stop.is_set():

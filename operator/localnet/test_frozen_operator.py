@@ -74,6 +74,29 @@ PLATFORM_ROOT = str(OPERATOR_ROOT / "inputs" / "platform")
             for name, relative in expected.items():
                 self.assertEqual(Path(scope[name]), root.resolve() / relative)
 
+    def test_linux_mountinfo_path_representation(self):
+        # Pure text fixtures only: neither module nor stand-in is executed.
+        import re
+        tree = ast.parse((SOURCE / "launch_startup_view.py").read_text(encoding="utf-8"))
+        checker = next(n.value.value for n in tree.body if isinstance(n, ast.Assign)
+                       and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "CHECKER")
+        def helper(t):
+            return next(n for n in t.body if isinstance(n, ast.FunctionDef)
+                        and n.name == "mountinfo_path")
+        host, inside = helper(tree), helper(ast.parse(checker))
+        self.assertEqual(ast.dump(host), ast.dump(inside))
+        for node in (host, inside):
+            scope = {"re": re}
+            exec(compile(ast.Module(body=[node], type_ignores=[]), "<mountinfo text helper>", "exec"), scope)
+            decode = scope["mountinfo_path"]
+            with self.subTest(consumer=node.lineno):
+                self.assertEqual(decode("/plain/localnet"), "/plain/localnet")
+                self.assertEqual(decode(r"/package\040with\040spaces"), "/package with spaces")
+                self.assertEqual(decode(r"/tab\011directory"), "/tab\tdirectory")
+                self.assertEqual(decode(r"/line\012directory"), "/line\ndirectory")
+                self.assertEqual(decode(r"/back\134slash"), r"/back\slash")
+                self.assertEqual(decode(r"/literal\134040"), r"/literal\040")
+
     def test_record_is_source_bound_and_package_relative(self):
         record = record_frozen_operator(COMMIT, SOURCE, self.manifest)
         self.assertEqual(record["canonical_deploy_commit"], COMMIT)
