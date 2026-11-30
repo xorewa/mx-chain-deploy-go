@@ -98,25 +98,50 @@ jobs:
           runs, passes = collections.Counter(), collections.Counter()
           terminal = []
           subtests = 0
-          invalid = int(status) != 0
+          # The four conditions, each kept apart only so that a failure can
+          # say which one held; invalid is their disjunction, as before.
+          failed = {1: int(status) != 0, 2: False, 3: False, 4: False}
+          offending, untested = [], []
           for line in pathlib.Path(path).read_text().splitlines():
               event = json.loads(line)
               action, test = event.get('Action'), event.get('Test')
               if test is not None:
                   root = test.split('/', 1)[0]
-                  invalid |= event.get('Package') != import_path or root not in expected or action in ('fail', 'skip')
+                  if event.get('Package') != import_path or root not in expected or action in ('fail', 'skip'):
+                      failed[2] = True
+                      offending.append(event)
                   if '/' in test:
                       subtests += action == 'pass'
                   elif action == 'run':
                       runs[test] += 1
                   elif action == 'pass':
                       passes[test] += 1
-              elif event.get('Package') == import_path and action in ('pass', 'fail', 'skip'):
-                  terminal.append(action)
+              else:
+                  if event.get('Package') == import_path and action in ('pass', 'fail', 'skip'):
+                      terminal.append(action)
+                  if event.get('Package') == import_path and action == 'output':
+                      untested.append(event.get('Output', ''))
           wanted = collections.Counter({root: 1 for root in expected})
-          invalid |= runs != wanted or passes != wanted or terminal != ['pass']
+          failed[3] = runs != wanted or passes != wanted
+          failed[4] = terminal != ['pass']
+          invalid = any(failed.values())
           print(f'{mode} {package}: {sum(passes.values())}/{len(expected)} roots, {subtests} subtest passes')
           if invalid:
+              # Diagnostic only (run 46323398075): what made the census
+              # invalid. The decision above is unchanged.
+              report = sys.stderr
+              print(f'{mode} {package}: failed conditions {[n for n, held in failed.items() if held]} '
+                    '(1 exit status, 2 foreign/unselected/fail/skip test event, 3 root run/pass counts, 4 package terminal)', file=report)
+              print(f'{mode} {package}: exit status {status}', file=report)
+              print(f'{mode} {package}: package terminal {terminal}', file=report)
+              if failed[3]:
+                  print(f'{mode} {package}: runs {dict(runs)} passes {dict(passes)}', file=report)
+              for event in offending:
+                  print(f'{mode} {package}: test event {json.dumps(event, sort_keys=True)}', file=report)
+              print(f'{mode} {package}: {len(untested)} output event(s) of the package with no Test field:', file=report)
+              for output in untested:
+                  report.write(output if output.endswith('\n') else output + '\n')
+              report.flush()
               raise SystemExit('ordinary unit checks failed or selected root census did not match')
           VERIFY
             done
