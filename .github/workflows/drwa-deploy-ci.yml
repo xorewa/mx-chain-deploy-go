@@ -41,8 +41,8 @@ jobs:
           set -euo pipefail
           test "$(go version)" = 'go version go1.26.11 linux/amd64'
           sha256sum -c <<'LOCKS'
-          d105393ad08f21434fe3a8254f5012869bfcd27c55edcdc883ab53580217b189  go.mod
-          fa3f8890302a1f2086ca5eee7e4ce786f37ef1460073eb6910b29a21563f2768  go.sum
+          4966a8f77c2e392bcb6fa853d8813f7bd47d1d38014fa059ff5302bae8789aa9  go.mod
+          d0238cb415d97023e82e45c90106f812117c370bfe692201d54a680962e3658e  go.sum
           LOCKS
       - name: Resolve and verify pinned Go modules
         run: |
