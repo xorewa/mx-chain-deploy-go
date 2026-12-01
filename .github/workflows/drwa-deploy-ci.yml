@@ -41,8 +41,8 @@ jobs:
           set -euo pipefail
           test "$(go version)" = 'go version go1.26.11 linux/amd64'
           sha256sum -c <<'LOCKS'
-          f7d995b713879649c2ec1b55c15f80eeb8c885ea2cb1b9adfe90600c0c81652a  go.mod
-          e1994c2f308100732a42b0ffe470ef04f897f923f190dc7cec6e7736a2f99b03  go.sum
+          58a566d5c345e85873672267cbfae47d00466e139bc40d64a0d2256b8337859f  go.mod
+          f7baa1ec399c005a86aa3a77453e71d0fbaae82fdc3ff80e912aca6f90af0f1a  go.sum
           LOCKS
       - name: Resolve and verify pinned Go modules
         run: |
@@ -64,6 +64,54 @@ jobs:
             go build -p=2 ./...
             go vet -p=2 ./...
           '
+      - name: Supplemental public owning-loader receipt tests (normal and race)
+        env:
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+        run: |
+          set -euo pipefail
+          unshare --user --map-current-user --net -- bash -s <<'OFFLINE'
+          set -euo pipefail
+          receipts=$(mktemp -d)
+          trap 'rm -rf -- "$receipts"' EXIT
+          roots='TestPublicLoaderReceiptUsesActualConfigLoaders|TestPublicLoaderReceiptRejectsIncompleteOrDifferentOrdinaryInputs|TestPublicLoaderReceiptRequiresExactManifestDigest|TestPublicLoaderReceiptOrdinaryPathAndIdentityBoundaries|TestPublicLoaderReceiptOrdinaryManifestInputErrors|TestPublicLoaderReceiptOrdinaryPositiveScheduleVariation|TestPublicLoaderReceiptOrdinaryUnreadableMember'
+          for mode in normal race; do
+            flags=()
+            if [[ "$mode" == race ]]; then flags=(-race); fi
+            events="$receipts/$mode.json"
+            go test -json -count=1 -p=2 "${flags[@]}" -run "^($roots)$" ./cmd/filegen > "$events"
+            python3 - "$events" "$roots" <<'VERIFY'
+          import collections, json, pathlib, sys
+          path, roots = sys.argv[1:]
+          expected = set(roots.split('|'))
+          package = 'github.com/multiversx/mx-chain-deploy-go/cmd/filegen'
+          runs, passes, terminal = collections.Counter(), collections.Counter(), []
+          children = 0
+          for line in pathlib.Path(path).read_text().splitlines():
+              row = json.loads(line)
+              action, test = row.get('Action'), row.get('Test')
+              if row.get('Package') != package:
+                  raise SystemExit('unexpected package in public-loader receipt tests')
+              if test is None:
+                  if action in ('pass', 'fail', 'skip'):
+                      terminal.append(action)
+                  continue
+              root = test.split('/', 1)[0]
+              if root not in expected or action in ('fail', 'skip'):
+                  raise SystemExit('unexpected public-loader test event')
+              if '/' in test:
+                  children += action == 'pass'
+              elif action == 'run':
+                  runs[test] += 1
+              elif action == 'pass':
+                  passes[test] += 1
+          wanted = collections.Counter({root: 1 for root in expected})
+          if runs != wanted or passes != wanted or children != 10 or terminal != ['pass']:
+              raise SystemExit('public-loader receipt test census failed')
+          print(f'{sum(passes.values())}/{len(expected)} roots, {children} subtest passes')
+          VERIFY
+          done
+          OFFLINE
       # Existing ordinary arithmetic, conversions, temp-file I/O, in-memory
       # generator fixtures and public DTO unit tests only. No filegen CLI,
       # localnet qualification, node launch, credential input or deployment.
@@ -85,7 +133,7 @@ jobs:
                 check) roots='TestInitialAccountsChecker_CheckInitialAccountsSupplyMismatch|TestInitialAccountsChecker_CheckInitialAccountsTotalSupplyMismatch|TestInitialAccountsChecker_CheckInitialAccountsStakingValueNotAMultiple|TestInitialAccountsChecker_CheckInitialAccountsDelegationError|TestInitialAccountsChecker_CheckInitialAccountsNegativeSupply|TestInitialAccountsChecker_CheckInitialAccountsNegativeBalance|TestInitialAccountsChecker_CheckInitialAccountsNegativeStakingValue|TestInitialAccountsChecker_CheckInitialAccountsNegativeDelegationValue|TestInitialAccountsChecker_CheckInitialAccountsShouldWork' ;;
                 core) roots='TestConvertToPositiveBigInt_NotANumber|TestConvertToPositiveBigInt_NegativeNumber|TestConvertToPositiveBigInt_ShouldWork|TestGenerateSCAddress_ShouldWork|TestQualSP213OrdinaryConfigIOErrors|TestQualSP213OrdinaryConfigDecimalPrecision|TestQualSP213OrdinaryConfigJSONRoundTrip' ;;
                 generate) roots='TestDelegatedStakingGenerator_GenerateShouldWork|TestDelegatedStakingGenerator_GenerateWithRichestAccountShouldWork|TestDirectStakingGenerator_GenerateShouldWork|TestDirectStakingGenerator_GenerateWithRichestAccountShouldWork|TestMixedStakingGenerator_GenerateShouldWork|TestMixedStakingGenerator_GenerateWithRichestAccountShouldWork|TestValidatorKeyGenerator_GenerateKeysShouldWork|TestWalletKeyGenerator_GenerateKeysShouldWork|TestWalletKeyGenerator_GenerateKeysWithOneBlsKeyShouldWork|TestWalletKeyGenerator_GenerateAdditionalKeysShouldWork' ;;
-                plugins) roots='TestQualNodesConfig' ;;
+                plugins) roots='TestQualNodesConfig|TestQualSP213PublicGenesisProducerRoundTrip' ;;
               esac
               events="$receipts/$mode-$package.json"
               status=0

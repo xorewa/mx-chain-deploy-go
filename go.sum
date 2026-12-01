@@ -589,10 +589,10 @@ github.com/xorewa/mx-chain-go v0.0.0-20261104070344-9e22a9f8a362 h1:j4NA+OLflC5C
 github.com/xorewa/mx-chain-go v0.0.0-20261104070344-9e22a9f8a362/go.mod h1:U2vJYsZ1PVlDphn8VAaa5j7JMFzl98Pon43MLlKH9oc=
 github.com/xorewa/mx-chain-go v0.0.0-20261122200907-42c386daa562 h1:mKqnkIR+jYjpPJv8o3Jnzpsu8zGgV+g8/+Fs3HXa1IA=
 github.com/xorewa/mx-chain-go v0.0.0-20261122200907-42c386daa562/go.mod h1:CLCoErhKNBDJvHR2MsRpJkaKrWq7nocTT3wpqN+ZEF4=
-github.com/xorewa/mx-chain-go v0.0.0-20261130132447-5b08c132d35c h1:CoA0i1Kxj+C3PuzyECU71FrWdsBt7Gewse/PA8AYz8Y=
-github.com/xorewa/mx-chain-go v0.0.0-20261130132447-5b08c132d35c/go.mod h1:CLCoErhKNBDJvHR2MsRpJkaKrWq7nocTT3wpqN+ZEF4=
-github.com/xorewa/mx-chain-vm-common-go v0.0.0-20261121171453-65fdfdd8ff11 h1:wXchOd4x7UXBYbZtNK7wqOU9RXAjCrNr0rgmOfr014A=
-github.com/xorewa/mx-chain-vm-common-go v0.0.0-20261121171453-65fdfdd8ff11/go.mod h1:Lk2ZNxVCThYFbFhjXxy1S8PwqjcEnF7uvTQ0QvA4BbQ=
+github.com/xorewa/mx-chain-go v0.0.0-20261201042013-f34a5b076b0f h1:dyYiqURpgDNCcW7s1Kl5MkDDg027BEjPoqtDtoiOYNQ=
+github.com/xorewa/mx-chain-go v0.0.0-20261201042013-f34a5b076b0f/go.mod h1:TV2QyTv7sNdXYqB1jBPgIVzPFltz9h3WP56rtX7frt0=
+github.com/xorewa/mx-chain-vm-common-go v0.0.0-20261130171718-f15e7a9fce70 h1:8x+Vz+xNuki97gWgvZTVDUJQAnK2gbjGxDOlvKwZ3L4=
+github.com/xorewa/mx-chain-vm-common-go v0.0.0-20261130171718-f15e7a9fce70/go.mod h1:Lk2ZNxVCThYFbFhjXxy1S8PwqjcEnF7uvTQ0QvA4BbQ=
 github.com/yuin/goldmark v1.1.25/go.mod h1:3hX8gzYuyVAZsxl0MRgGTJEmQBFcNTphYh9decYSb74=
 github.com/yuin/goldmark v1.1.27/go.mod h1:3hX8gzYuyVAZsxl0MRgGTJEmQBFcNTphYh9decYSb74=
 github.com/yuin/goldmark v1.1.32/go.mod h1:3hX8gzYuyVAZsxl0MRgGTJEmQBFcNTphYh9decYSb74=

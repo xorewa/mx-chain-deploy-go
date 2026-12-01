@@ -169,6 +169,13 @@ VERSION:
 // The 2 optional flags are used to specify how many private/public keys to generate and the initial minting for each
 // public generated key
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "public-loader-receipt" {
+		if err := runPublicLoaderReceipt(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	app := cli.NewApp()
 	cli.AppHelpTemplate = fileGenHelpTemplate
 	app.Name = "Deploy Preparation Tool"
