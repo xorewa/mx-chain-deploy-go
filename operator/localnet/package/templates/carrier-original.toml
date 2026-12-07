@@ -1,0 +1,28 @@
+# Owner entry 154 Q3i: measured provisional carrier charges, synthetic localnet only.
+# Source: prior localnet carrier-original.toml and prepare-f2.sh exact activation figures.
+[DRWACarrierCost]
+    LifecycleSealSource       = 13145950
+    LifecycleSealDestination  = 14204050
+    LifecycleSealSuccess      = 0
+    LifecycleSealRefund       = 0
+    LifecycleSealCompletion   = 4030200
+    RegistryDeltaSource       = 20286600
+    RegistryDeltaDestination  = 2018000
+    RegistryDeltaSuccess      = 0
+    RegistryDeltaRefund       = 0
+    RegistryDeltaCompletion   = 4185600
+    BootstrapStateSource      = 78613350
+    BootstrapStateDestination = 73273450
+    BootstrapStateSuccess     = 0
+    BootstrapStateRefund      = 0
+    BootstrapStateCompletion  = 5707950
+    SetupPhaseSource          = 42336800
+    SetupPhaseDestination     = 47224400
+    SetupPhaseSuccess         = 0
+    SetupPhaseRefund          = 0
+    SetupPhaseCompletion      = 13083150
+    AdminEffectSource         = 35442150
+    AdminEffectDestination    = 9406350
+    AdminEffectSuccess        = 536350
+    AdminEffectRefund         = 0
+    AdminEffectCompletion     = 10810750

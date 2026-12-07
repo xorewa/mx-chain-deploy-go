@@ -41,8 +41,8 @@ jobs:
           set -euo pipefail
           test "$(go version)" = 'go version go1.26.11 linux/amd64'
           sha256sum -c <<'LOCKS'
-          58a566d5c345e85873672267cbfae47d00466e139bc40d64a0d2256b8337859f  go.mod
-          f7baa1ec399c005a86aa3a77453e71d0fbaae82fdc3ff80e912aca6f90af0f1a  go.sum
+          1dae642773fa243158dad6db5b322b5b6b926b6c0f6294e76948a1c9c85d38db  go.mod
+          de09dc16f11e89b1c300705f176516957b87304032bde3c0aa4ff917c54604de  go.sum
           LOCKS
       - name: Resolve and verify pinned Go modules
         run: |
@@ -50,6 +50,13 @@ jobs:
           go mod download
           go mod verify
           git diff --exit-code -- go.mod go.sum
+      - name: Resolve pinned native derivation dependencies
+        run: |
+          set -euo pipefail
+          node_version=$(awk '/^replace github.com\/multiversx\/mx-chain-go => github.com\/xorewa\/mx-chain-go /{print $NF}' go.mod)
+          node_dir=$(go mod download -json "github.com/xorewa/mx-chain-go@$node_version" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Dir"])')
+          (cd "$node_dir"; go mod download; go mod verify)
+          echo "DRWA_DERIVATION_NODE_DIR=$node_dir" >> "$GITHUB_ENV"
       - name: Establish isolated offline execution
         # Fail closed if this runner's existing security policy denies namespaces.
         # Never change runner-wide kernel settings or fall back to networked tests.
@@ -64,6 +71,21 @@ jobs:
             go build -p=2 ./...
             go vet -p=2 ./...
           '
+      - name: Package builder and pinned native derivation unit tests
+        env:
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          unshare --user --map-current-user --net -- bash -euo pipefail -c '
+            package="$PWD/operator/localnet/package"
+            python=$(find "$RUNNER_TOOL_CACHE/Python" -path "*/3.12.*/x64/bin/python3.12" -type f | sort -V | tail -1)
+            test -n "$python"
+            "$python" -m unittest discover -s "$package" -p "test_*.py" -v
+            cd "$DRWA_DERIVATION_NODE_DIR"
+            go test -count=1 -p=2 "$package/derivation/main.go" "$package/derivation/main_test.go"
+          '
       - name: Supplemental public owning-loader receipt tests (normal and race)
         env:
           GOPROXY: 'off'
@@ -74,7 +96,7 @@ jobs:
           set -euo pipefail
           receipts=$(mktemp -d)
           trap 'rm -rf -- "$receipts"' EXIT
-          roots='TestPublicLoaderReceiptUsesActualConfigLoaders|TestPublicLoaderReceiptRejectsIncompleteOrDifferentOrdinaryInputs|TestPublicLoaderReceiptRequiresExactManifestDigest|TestPublicLoaderReceiptOrdinaryPathAndIdentityBoundaries|TestPublicLoaderReceiptOrdinaryManifestInputErrors|TestPublicLoaderReceiptOrdinaryPositiveScheduleVariation|TestPublicLoaderReceiptOrdinaryUnreadableMember'
+          roots='TestPublicLoaderReceiptUsesActualConfigLoaders|TestPublicLoaderReceiptRejectsIncompleteOrDifferentOrdinaryInputs|TestPublicLoaderReceiptRequiresExactManifestDigest|TestPublicLoaderReceiptOrdinaryPathAndIdentityBoundaries|TestPublicLoaderReceiptOrdinaryManifestInputErrors|TestPublicLoaderReceiptOrdinaryPositiveScheduleVariation|TestPublicLoaderReceiptOrdinaryUnreadableMember|TestPublicE05Boundaries|TestPublicE05GeneratedRoleBinding|TestPublicE05GeneratedManifestRequiresE05Member|TestPublicE05PinnedNativeReceipt'
           for mode in normal race; do
             flags=()
             if [[ "$mode" == race ]]; then flags=(-race); fi

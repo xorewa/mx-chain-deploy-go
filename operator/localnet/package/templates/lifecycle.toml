@@ -1,0 +1,19 @@
+# Owner entry 154, Q1-Q6, synthetic localnet only; production separate.
+# Measurements: F1 TestQualF1SyntheticProfileOwnWork; TestQualF1ActivationGasAtTheBound (D152);
+# source: configured localnet proposal as reproduced in prepare-f2.sh.
+DRWAEnforcementEnableEpoch = 2
+
+[DRWASyntheticLifecycle]
+ClassifiedSyntheticQualification = true # Q1: D61 H1/D68/D70/D72; natively authenticated consumed-intent issuer submits activation/seal/open; issuer pays under direct/guarded native rules; guardian authentication retained, no relay; fee payment or certificate possession grants no authority.
+MaxCertificateValidityMilliseconds = 596000 # Q2: 149 * 4000, common experimental ceiling; no production class schedule.
+IntentGas = 104173600 # Q3a: intent 27 reads / 2 writes; matched near-bound body; 49,255,950 observed.
+AuthorityInstallationGas = 194936000 # Q3b: installation 10 / 4; both new authority sets, full proofs; 13,160,700 observed.
+AdmissionWithdrawalGas = 161289600 # Q3c: withdrawal 57 / 3; permanent tombstone, standing and budget; 10,501,000 observed.
+IntentCancellationGas = 98992000 # Q3d: cancellation 10 / 2; 4070-byte OPEN record; 48,481,500 observed.
+ProgrammeEnrolmentGas = 255404800 # Q3e: enrolment 51 / 5; genesis appointment and both full proofs; 20,714,200 observed.
+IssuerAdmissionGas = 159765600 # Q3f: admission 52 / 3; first decision with standing, near-bound data; 43,482,300 observed.
+ActivationGas = 83710350 # Q3g: TestQualF1ActivationGasAtTheBound / D152 (56 materials/4294 bytes/3128 CEB/58 refs); own only.
+PhaseAcknowledgementGas = 87900800 # Q3h: bootstrap, setup ready/seal/quiescence (131 / 1 maximum counts at D152); canonical evidence, repeats and refusals; 21,342,650 observed at D152; hashing CPU not counted.
+ActionTotalCapacity = 2 # Q5: D31/A1544-1556; two simultaneous slots, exact partition below; independent enc. size 134 bytes <=4096.
+ActionOrdinaryCapacity = 1 # Q5: reserve one ordinary proposal slot for qualification.
+ActionProtectedCapacity = 1 # Q5: keep one independent protected slot even when ordinary full; does not itself confer eligibility.

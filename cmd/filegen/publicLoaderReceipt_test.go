@@ -6,12 +6,35 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
 
 const fixtureGas1 = "node/config/gasSchedules/gasScheduleV1.toml"
 const fixtureGas2 = "node/config/gasSchedules/gasScheduleV2.toml"
+
+// Fixed ordinary member/reader expectation from cmd/node readConfigs and
+// cmd/seednode and cmd/proxy. Do not derive this oracle from the reader table under test.
+func publicReceiptOrdinaryExpected() map[string]string {
+	return map[string]string{
+		"node/config/api.toml":                        "common.LoadApiConfig",
+		"node/config/config_observer.toml":            "common.LoadMainConfig",
+		"node/config/config_validator.toml":           "common.LoadMainConfig",
+		"node/config/economics.toml":                  "common.LoadEconomicsConfig",
+		"node/config/enableEpochs.toml":               "common.LoadEpochConfig",
+		"node/config/enableRounds.toml":               "common.LoadRoundConfig",
+		"node/config/external.toml":                   "common.LoadExternalConfig",
+		"node/config/fullArchiveP2P.toml":             "common.LoadP2PConfig",
+		"node/config/p2p.toml":                        "common.LoadP2PConfig",
+		"node/config/prefs.toml":                      "common.LoadPreferencesConfig",
+		"node/config/ratings.toml":                    "common.LoadRatingsConfig",
+		"node/config/systemSmartContractsConfig.toml": "common.LoadSystemSmartContractsConfig",
+		"seednode/config/config.toml":                 "seednode/configreader.LoadMainConfig",
+		"proxy/config/config.toml":                    "proxy/config.LoadMainConfig",
+		"seednode/config/p2p.toml":                    "common.LoadP2PConfig",
+	}
+}
 
 func publicReceiptFixture(t *testing.T) (string, string, *publicLoaderManifest) {
 	t.Helper()
@@ -26,10 +49,17 @@ func publicReceiptFixture(t *testing.T) (string, string, *publicLoaderManifest) 
 	m.FrozenOperator.DeployCommit = strings.Repeat("4", 40)
 	m.GasSchedule.ActiveFile = filepath.Join(root, filepath.FromSlash(fixtureGas2))
 	fixtures := map[string]string{
-		publicFilegenMember: "unit-test stand-in, not an executable",
-		publicP2PMember:     "[Node]\nPort = \"12345\"\n",
-		fixtureGas1:         "[BaseOperationCost]\nStorePerByte = 1\n",
-		fixtureGas2:         "[BaseOperationCost]\nStorePerByte = 2\n",
+		publicFilegenMember:           "unit-test stand-in, not an executable",
+		publicP2PMember:               "[Node]\nPort = \"12345\"\n",
+		fixtureGas1:                   "[BaseOperationCost]\nStorePerByte = 1\n",
+		fixtureGas2:                   "[BaseOperationCost]\nStorePerByte = 2\n",
+		"seednode/config/config.toml": "[Marshalizer]\nType = \"gogo protobuf\"\n[Logs]\nLogFileLifeSpanInSec = 86400\nLogFileLifeSpanInMB = 1024\n",
+		"proxy/config/config.toml":    "[GeneralSettings]\nServerPort = 7950\nRequestTimeoutSec = 80\n[[Observers]]\nShardId = 0\nAddress = \"http://127.0.0.1:10000\"\n",
+	}
+	for name := range publicReceiptOrdinaryExpected() {
+		if _, supplied := fixtures[name]; !supplied {
+			fixtures[name] = "# minimal ordinary TOML fixture\n"
+		}
 	}
 	for name, contents := range fixtures {
 		publicReceiptWriteMember(t, m, name, contents)
@@ -73,10 +103,11 @@ func TestPublicLoaderReceiptUsesActualConfigLoaders(t *testing.T) {
 	if result.ManifestSHA256 != digest || result.NativePackageIdentity != m.NativeIdentity.SHA256 ||
 		result.FilegenSHA256 != m.Members[publicFilegenMember].SHA256 || result.NodeCommit != m.Node.Commit ||
 		result.NodeTree != m.Node.Tree || result.DeployCommit != m.FrozenOperator.DeployCommit ||
-		len(result.Checks) != 3 || result.CompletedUnix <= 0 {
+		len(result.Checks) != len(publicReceiptOrdinaryExpected())+2 || result.CompletedUnix <= 0 {
 		t.Fatal("receipt identity or count differs")
 	}
-	want := map[string]string{publicP2PMember: "common.LoadP2PConfig", fixtureGas1: "common.LoadGasScheduleConfig", fixtureGas2: "common.LoadGasScheduleConfig"}
+	want := publicReceiptOrdinaryExpected()
+	want[fixtureGas1], want[fixtureGas2] = "common.LoadGasScheduleConfig", "common.LoadGasScheduleConfig"
 	for _, c := range result.Checks {
 		if c.Loader != want[c.Member] || c.SHA256 != m.Members[c.Member].SHA256 || c.Bytes != m.Members[c.Member].Bytes {
 			t.Fatal("wrong public member or loader")
@@ -102,6 +133,7 @@ func TestPublicLoaderReceiptRejectsIncompleteOrDifferentOrdinaryInputs(t *testin
 		expected string
 	}{
 		{"missing full archive", func(_ *testing.T, m *publicLoaderManifest, _ *string) { delete(m.Members, publicP2PMember) }, "lacks full archive"},
+		{"missing ordinary ratings", func(_ *testing.T, m *publicLoaderManifest, _ *string) { delete(m.Members, "node/config/ratings.toml") }, "lacks ordinary config member: node/config/ratings.toml"},
 		{"missing active gas", func(_ *testing.T, m *publicLoaderManifest, _ *string) { delete(m.Members, fixtureGas2) }, "lacks the manifest active gas"},
 		{"different expected executable", func(_ *testing.T, _ *publicLoaderManifest, p *string) { *p = (*p) + ".other" }, "manifest-bound filegen"},
 		{"different public member digest", func(_ *testing.T, m *publicLoaderManifest, _ *string) {
@@ -242,7 +274,11 @@ func TestPublicLoaderReceiptOrdinaryPositiveScheduleVariation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := []string{publicP2PMember, fixtureGas1, third, fixtureGas2}
+	expected := []string{fixtureGas1, third, fixtureGas2}
+	for member := range publicReceiptOrdinaryExpected() {
+		expected = append(expected, member)
+	}
+	sort.Strings(expected)
 	if len(receipt.Checks) != len(expected) {
 		t.Fatal("public schedule roster incomplete")
 	}

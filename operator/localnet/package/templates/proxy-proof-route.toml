@@ -1,0 +1,2 @@
+# Localnet lifecycle proof package only; never edit the pinned proxy defaults.
+Route = { Name = "/root-hash/:roothash/address/:address/key/:key", Secured = false, Open = true, RateLimit = 0 }

@@ -14,7 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/multiversx/mx-chain-go/cmd/seednode/configreader"
 	"github.com/multiversx/mx-chain-go/common"
+	proxyconfig "github.com/multiversx/mx-chain-proxy-go/config"
 )
 
 const publicP2PMember = "node/config/fullArchiveP2P.toml"
@@ -23,11 +25,53 @@ const publicFilegenMember = "filegen/filegen"
 
 var publicGasMember = regexp.MustCompile(`^node/config/gasSchedules/gasScheduleV[1-9][0-9]*\.toml$`)
 
+// These are the owning readers selected by the ordinary node readConfigs
+// path, plus the ordinary seednode and proxy public main readers. Keep private key,
+// startup-record and regulated input owners outside this supplemental receipt.
+type publicConfigLoader struct {
+	name string
+	load func(string) error
+}
+
+func publicConfigReader[T any](name string, loader func(string) (T, error)) publicConfigLoader {
+	return publicConfigLoader{name, func(path string) error {
+		_, err := loader(path)
+		return err
+	}}
+}
+
+func publicConfigReaders() map[string]publicConfigLoader {
+	return map[string]publicConfigLoader{
+		"node/config/api.toml":                        publicConfigReader("common.LoadApiConfig", common.LoadApiConfig),
+		"node/config/config_observer.toml":            publicConfigReader("common.LoadMainConfig", common.LoadMainConfig),
+		"node/config/config_validator.toml":           publicConfigReader("common.LoadMainConfig", common.LoadMainConfig),
+		"node/config/economics.toml":                  publicConfigReader("common.LoadEconomicsConfig", common.LoadEconomicsConfig),
+		"node/config/enableEpochs.toml":               publicConfigReader("common.LoadEpochConfig", common.LoadEpochConfig),
+		"node/config/enableRounds.toml":               publicConfigReader("common.LoadRoundConfig", common.LoadRoundConfig),
+		"node/config/external.toml":                   publicConfigReader("common.LoadExternalConfig", common.LoadExternalConfig),
+		publicP2PMember:                               publicConfigReader("common.LoadP2PConfig", common.LoadP2PConfig),
+		"node/config/p2p.toml":                        publicConfigReader("common.LoadP2PConfig", common.LoadP2PConfig),
+		"node/config/prefs.toml":                      publicConfigReader("common.LoadPreferencesConfig", common.LoadPreferencesConfig),
+		"node/config/ratings.toml":                    publicConfigReader("common.LoadRatingsConfig", common.LoadRatingsConfig),
+		"node/config/systemSmartContractsConfig.toml": publicConfigReader("common.LoadSystemSmartContractsConfig", common.LoadSystemSmartContractsConfig),
+		"seednode/config/config.toml":                 publicConfigReader("seednode/configreader.LoadMainConfig", configreader.LoadMainConfig),
+		"proxy/config/config.toml":                    publicConfigReader("proxy/config.LoadMainConfig", proxyconfig.LoadMainConfig),
+		"seednode/config/p2p.toml":                    publicConfigReader("common.LoadP2PConfig", common.LoadP2PConfig),
+	}
+}
+
 type publicLoaderMember struct {
 	SHA256 string `json:"sha256"`
 	Bytes  int64  `json:"bytes"`
 }
+type publicLoaderRole struct {
+	ID   string   `json:"id"`
+	Argv []string `json:"argv"`
+}
+
 type publicLoaderManifest struct {
+	Schema         string                        `json:"schema"`
+	OverlaySHA256  string                        `json:"overlay_sha256"`
 	PackageRoot    string                        `json:"package_root"`
 	MemberCount    int                           `json:"member_count"`
 	Members        map[string]publicLoaderMember `json:"members"`
@@ -44,6 +88,7 @@ type publicLoaderManifest struct {
 	GasSchedule struct {
 		ActiveFile string `json:"active_file"`
 	} `json:"gas_schedule"`
+	Roles []publicLoaderRole `json:"roles"`
 }
 type publicLoaderCheck struct {
 	Member string `json:"member"`
@@ -61,7 +106,9 @@ type publicLoaderReceipt struct {
 	FilegenSHA256         string              `json:"filegen_sha256"`
 	CompletedUnix         int64               `json:"completed_unix"`
 	Checks                []publicLoaderCheck `json:"checks"`
+	E05                   []publicE05Role     `json:"e05,omitempty"`
 	Scope                 string              `json:"scope"`
+	E05OverlaySHA256      string              `json:"e05_overlay_sha256,omitempty"`
 }
 
 func publicHexIdentity(s string, chars int) bool {
@@ -131,7 +178,14 @@ func buildPublicLoaderReceipt(manifestPath, manifestDigest, executable string) (
 	if _, ok = manifest.Members[publicP2PMember]; !ok {
 		return receipt, errors.New("public loader receipt manifest lacks full archive P2P member")
 	}
-	members := []string{publicP2PMember}
+	readers := publicConfigReaders()
+	members := make([]string, 0, len(readers))
+	for rel := range readers {
+		if _, ok := manifest.Members[rel]; !ok {
+			return receipt, fmt.Errorf("public loader receipt manifest lacks ordinary config member: %s", rel)
+		}
+		members = append(members, rel)
+	}
 	activeFound := false
 	for rel := range manifest.Members {
 		if !strings.HasPrefix(rel, publicGasPrefix) {
@@ -155,20 +209,27 @@ func buildPublicLoaderReceipt(manifestPath, manifestDigest, executable string) (
 		if !publicVerifyMember(path, member) {
 			return receipt, fmt.Errorf("public loader receipt member digest mismatch: %s", rel)
 		}
-		loader := "common.LoadGasScheduleConfig"
-		if rel == publicP2PMember {
-			loader = "common.LoadP2PConfig"
-			_, err = common.LoadP2PConfig(path)
-		} else {
-			_, err = common.LoadGasScheduleConfig(path)
+		loader, ordinaryConfig := readers[rel]
+		if !ordinaryConfig {
+			loader = publicConfigReader("common.LoadGasScheduleConfig", common.LoadGasScheduleConfig)
 		}
-		if err != nil {
+		if err = loader.load(path); err != nil {
 			return receipt, fmt.Errorf("owning public loader failed: %s", rel)
 		}
 		if !publicVerifyMember(path, member) {
 			return receipt, fmt.Errorf("public loader receipt member changed while loading: %s", rel)
 		}
-		receipt.Checks = append(receipt.Checks, publicLoaderCheck{rel, member.SHA256, member.Bytes, loader})
+		receipt.Checks = append(receipt.Checks, publicLoaderCheck{rel, member.SHA256, member.Bytes, loader.name})
+	}
+	// The generated DRWA assembly always has this sealed schema; ordinary
+	// standalone receipts retain their prior behavior. Never skip E05 on
+	// a generated manifest merely because the overlay member is missing.
+	if manifest.Schema == "f3-sealed-localnet-manifest-v1" || manifest.OverlaySHA256 != "" {
+		receipt.E05, err = buildPublicE05(manifest)
+		if err != nil {
+			return publicLoaderReceipt{}, err
+		}
+		receipt.E05OverlaySHA256 = manifest.OverlaySHA256
 	}
 	raw, err = os.ReadFile(manifestPath)
 	if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != manifestDigest || !publicVerifyMember(filegenPath, filegen) {

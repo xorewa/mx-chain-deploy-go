@@ -459,6 +459,285 @@ def publisher(stop, bwrap_pid, roles, facts, adm, staging, log, selftest):
     log["issued"] = issued
 
 
+
+def private_lifecycle_source(man, manifest_path, digest, mode):
+    """Exact scoped native client only; an ordinary readiness session has none."""
+    if mode not in ("session", "diagnose") or "lifecycle_runtime_sha256" not in man:
+        return None
+    assembly = Path(man["package_root"]).parent
+    if Path(manifest_path).resolve(strict=True) != assembly / "manifest.json":
+        raise ValueError("private lifecycle manifest is not the sealed assembly member")
+    runtime = assembly / "lifecycle-runtime.sha256"
+    def sha(path):
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise ValueError("private lifecycle source is not an exact regular member")
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    if sha(runtime) != man["lifecycle_runtime_sha256"]:
+        raise ValueError("private lifecycle runtime identity differs")
+    members = {}
+    for line in runtime.read_text().splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
+        if not match:
+            raise ValueError("private lifecycle runtime entry is invalid")
+        name = match[2]
+        path = assembly / name
+        if name in members or path.resolve(strict=True) != path or assembly not in path.parents:
+            raise ValueError("ambiguous private lifecycle runtime member")
+        if sha(path) != match[1]:
+            raise ValueError("private lifecycle runtime member differs")
+        members[name] = match[1]
+    script = "runner-source/scripts/drwa-localnet-admin-ack-only.mjs"
+    if script not in members or "runner-node.txt" not in members or "lifecycle-proof.py" not in members:
+        raise ValueError("fixed private lifecycle caller unavailable")
+    node = Path((assembly / "runner-node.txt").read_text().strip())
+    if not node.is_absolute() or node.resolve(strict=True) != node or not node.is_file():
+        raise ValueError("fixed private lifecycle runtime unavailable")
+    return {"manifest_sha256": digest, "runtime_sha256": man["lifecycle_runtime_sha256"],
+            "command_sha256": members[script], "node": str(node), "script": str(assembly / script),
+            "supervisor": str(assembly / "lifecycle-proof.py")}
+
+
+def publish_private_source_manifest(admission, manifest_path, digest):
+    """Publish the exact admitted manifest reference in the original read-only view."""
+    path = Path(manifest_path).resolve(strict=True)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise ValueError("private native source manifest digest differs")
+    with (admission / "manifest.json").open("x", encoding="utf-8") as out:
+        json.dump({"path": str(path), "sha256": digest}, out)
+        out.write("\n")
+        out.flush()
+        os.fsync(out.fileno())
+
+
+def private_lifecycle_publisher(stop, bwrap_pid, source, facts, admission, staging, log):
+    """Bind the one sealed lifecycle process, never the ordinary read child."""
+    if source is None:
+        return
+    image = os.stat(source["node"])
+    python = os.stat(facts["python"])
+    uid, gid = os.geteuid(), os.getegid()
+    def mapped(proc, kind, outer):
+        for line in (proc / kind).read_text().splitlines():
+            local, start, count = map(int, line.split())
+            if start <= outer < start + count:
+                return local + outer - start
+        raise ValueError("unmapped private lifecycle caller")
+    while not stop.is_set():
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            proc = Path("/proc") / name
+            try:
+                exe = os.stat(proc / "exe")
+                if (exe.st_dev, exe.st_ino) != (image.st_dev, image.st_ino):
+                    continue
+                argv = [os.fsdecode(a) for a in (proc / "cmdline").read_bytes().split(b"\0")[:-1]]
+                if argv != [source["node"], source["script"]] or not descends(int(name), bwrap_pid):
+                    continue
+                stat = (proc / "stat").read_text()
+                fields = stat[stat.rindex(")") + 1:].split()
+                parent = Path("/proc") / fields[1]
+                parent_exe = os.stat(parent / "exe")
+                if (parent_exe.st_dev, parent_exe.st_ino) != (python.st_dev, python.st_ino):
+                    continue
+                parent_argv = [os.fsdecode(a) for a in (parent / "cmdline").read_bytes().split(b"\0")[:-1]]
+                if parent_argv != ["/usr/bin/python3", "-I", "-B", source["supervisor"]]:
+                    continue
+                if hashlib.sha256(Path(source["script"]).read_bytes()).hexdigest() != source["command_sha256"]:
+                    continue
+                status = dict(l.split(":\t", 1) for l in (proc / "status").read_text().splitlines() if ":\t" in l)
+                mounts = [int(l.split(" ")[0]) for l in (proc / "mountinfo").read_text().splitlines()
+                          if mountinfo_path(l.split(" ")[4]) == RELEASE]
+                if len(mounts) != 1:
+                    continue
+                ticks = int(fields[19])
+                grant = {"command_sha256": source["command_sha256"], "manifest_sha256": source["manifest_sha256"],
+                         "release_mount_id": mounts[0], "role": "registration-admin-ack-only",
+                         "runtime_sha256": source["runtime_sha256"],
+                         "startup_record_sha256": facts["startup_record_sha256"],
+                         "subject": {"gid": mapped(proc, "gid_map", gid), "mountns": os.readlink(proc / "ns/mnt"),
+                                     "netns": os.readlink(proc / "ns/net"), "pid": int(status["NSpid"].split()[-1]),
+                                     "pidns": os.readlink(proc / "ns/pid"), "start_ticks": ticks,
+                                     "uid": mapped(proc, "uid_map", uid), "userns": os.readlink(proc / "ns/user")}}
+                raw = (json.dumps(grant, indent=2) + "\n").encode()
+                if len(raw) > facts["max_bytes"]:
+                    continue
+                after = (proc / "stat").read_text()
+                if int(after[after.rindex(")") + 1:].split()[19]) != ticks:
+                    continue
+                tmp = staging / "registration-admin-ack-only.json"
+                with tmp.open("xb") as out:
+                    out.write(raw); out.flush(); os.fsync(out.fileno())
+                os.rename(tmp, admission / tmp.name)
+                log["private_registration_client_issued"] = True
+                return
+            except (OSError, ValueError, KeyError, IndexError):
+                continue
+        stop.wait(0.02)
+
+
+def d16_role_log_selection(man, manifest_role, native_role):
+    """Select the existing configured role file-log leaf, without reading it."""
+    argv = manifest_role["argv"]
+    wd = Path(native_role["working_directory"])
+    # The selected native flags use WorkingDir when no logs-path is given.
+    # The logger appends its existing "logs" default; no override is inferred.
+    log_flags = [part.split("=", 1)[0] for part in argv
+                 if part.startswith("-") and part.lstrip("-").split("=", 1)[0] in ("log-save", "logs-path")]
+    if (log_flags != ["-log-save"] or argv.count("-log-save") != 1
+            or argv.count("-working-directory") != 1
+            or argv[argv.index("-working-directory") + 1] != str(wd)
+            or "logs" not in manifest_role["writer_leaves"]
+            or str(wd / "logs") not in native_role["writer_leaves"]):
+        return None
+    return {"sink": "native-role-file-logger",
+            "selected_role_log_leaf": str((wd / "logs").relative_to(man["package_root"]))}
+
+
+def d16_role_log_handoff(issuance, role, log_sha256, public_log_receipt, native_payload, bound_payload):
+    """Associate already public owner bytes; never open logs or authenticate their origin.
+
+    The log receipt supplies the existing public role-to-log digest inventory.
+    The caller supplies native public Observation bytes and the separately
+    bound native receipt. Neither the digest membership nor equal parsed
+    observations proves that the running role supplied those bytes.
+    """
+    if issuance.get("status") != "PUBLISHED-GRANT-ROSTER":
+        raise ValueError("D16 role grant issuance unavailable")
+    matches = [row for row in issuance["role_grants"] if row["role"] == role]
+    if len(matches) != 1 or matches[0]["role_log_selection"] is None:
+        raise ValueError("D16 role log selection unavailable")
+    grant = matches[0]
+
+    def public_object(raw):
+        if type(raw) is not bytes:
+            raise ValueError("expected exact public receipt bytes")
+        def unique(pairs):
+            obj = {}
+            for key, value in pairs:
+                if key in obj:
+                    raise ValueError("repeated public receipt field")
+                obj[key] = value
+            return obj
+        obj = json.loads(raw, object_pairs_hook=unique)
+        if not isinstance(obj, dict):
+            raise ValueError("expected public receipt object")
+        return obj
+
+    logs = public_object(public_log_receipt)
+    sources = logs["sources"]
+    roster = logs["role_log_sha256"]
+    if (logs["manifest_sha256"] != issuance["manifest_sha256"]
+            or logs["native_identity"] != issuance["native_package_sha256"]
+            or sources["node"] != issuance["node"]["commit"]
+            or sources["builder"] != issuance["deploy_commit"]
+            or not isinstance(roster, dict)
+            or type(logs["issued_role_count"]) is not int
+            or logs["issued_role_count"] != len(roster)
+            or not set(roster) <= {row["role"] for row in issuance["role_grants"]}
+            or not isinstance(roster.get(role), list)
+            or not re.fullmatch(r"[0-9a-f]{64}", log_sha256)
+            or log_sha256 not in roster[role]):
+        raise ValueError("D16 selected public role log digest unavailable")
+    observation = public_object(native_payload)
+    bound = public_object(bound_payload)
+    subject = {"manifest_sha256": issuance["manifest_sha256"],
+               "native_package_sha256": issuance["native_package_sha256"],
+               "node_commit": issuance["node"]["commit"],
+               "node_tree": issuance["node"]["tree"],
+               "deploy_commit": issuance["deploy_commit"]}
+    binding = {"role": role,
+               "startup_record_sha256": grant["startup_record_sha256"],
+               "main_config_sha256": grant["selected_main_config_sha256"],
+               "release_binary_sha256": grant["selected_release_binary_sha256"]}
+    def canonical(obj):
+        return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    if (any(bound[key] != value for key, value in subject.items())
+            or observation["schema"] != "drwa-d16-native-owner-qualification-v1"
+            or observation["binding"] != binding
+            or canonical(bound["observation"]) != canonical(observation)):
+        raise ValueError("D16 public aggregate association unavailable")
+    return {"schema": "drwa-d16-operator-role-log-handoff-v1",
+            "scope": "PUBLIC-AGGREGATE-ASSOCIATION-ONLY",
+            **subject, "role": role, "role_log_selection": grant["role_log_selection"],
+            "publisher_grant_sha256": grant["publisher_grant_sha256"],
+            "public_role_log_receipt_sha256": hashlib.sha256(public_log_receipt).hexdigest(),
+            "declared_role_log_sha256": log_sha256,
+            "native_public_observation_sha256": hashlib.sha256(native_payload).hexdigest(),
+            "bound_observation_sha256": hashlib.sha256(bound_payload).hexdigest(),
+            "native_grant_acceptance_established": False,
+            "aggregate_output_origin_established": False,
+            "qualification_claim": False}
+
+
+def d16_role_grant_issuance(man, digest, mode, facts, roles, record, issued):
+    """Public projection of the existing host publisher, not a role-output attestation."""
+    if mode != "session" or "node_build_selection" not in man:
+        return None
+    result = {"schema": "drwa-d16-operator-grant-issuance-v1",
+              "scope": "GRANT-ISSUANCE-ONLY",
+              "manifest_sha256": digest,
+              "native_grant_acceptance_established": False,
+              "aggregate_output_origin_established": False,
+              "qualification_claim": False}
+    try:
+        selected = man["node_build_selection"]
+        members = man["members"]
+        if (selected["build_tag"] != "drwa_d16_qualification"
+                or selected["scope"] != "QUALIFICATION-ONLY-NOT-ADMITTED"
+                or selected["node"] != man["node"]
+                or selected["executable"] != members["node/node"]
+                or facts["startup_record_sha256"] != members["node/config/drwa-startup-record.json"]["sha256"]
+                or issued is None):
+            raise ValueError("selection or publisher result unavailable")
+        native_roles = {r["id"]: r for r in roles}
+        manifest_roles = {r["id"]: r for r in man["roles"]}
+        record_roles = {r["WorkingDirectory"]: r for r in record["Roles"]}
+        if (len(native_roles) != len(roles) or len(manifest_roles) != len(man["roles"])
+                or set(native_roles) != set(manifest_roles) or len(record_roles) != len(record["Roles"])
+                or set(record_roles) != {r["working_directory"] for r in roles}):
+            raise ValueError("role selection unavailable")
+        published = []
+        for role, entry in sorted(issued.items()):
+            native = native_roles[role]
+            rec_role = record_roles[native["working_directory"]]
+            argv = manifest_roles[role]["argv"]
+            main = rec_role["MainConfig"]
+            relative = str(Path(main["Path"]).relative_to(man["package_root"]))
+            if (argv[argv.index("-config") + 1] != main["Path"]
+                    or members[relative] != {"sha256": main["SHA256"], "bytes": main["Bytes"]}):
+                raise ValueError("selected role configuration unavailable")
+            grant = entry["grant"]
+            if (grant["role"] != role or grant["backing_path"] != native["database"]
+                    or grant["startup_record_sha256"] != facts["startup_record_sha256"]
+                    or grant["deployment_identity_sha256"] != facts["identity_sha256"]
+                    or grant["chain_id"] != facts["chain_id"]):
+                raise ValueError("publisher role binding unavailable")
+            # The publisher retains precisely this host-created grant object and
+            # its byte length after atomic publication. No private grant field
+            # or process subject is exported; only the digest of its encoding.
+            raw = (json.dumps(grant, indent=2) + "\n").encode()
+            if len(raw) != entry["bytes"]:
+                raise ValueError("publisher grant encoding unavailable")
+            published.append({"role": role,
+                              "startup_record_sha256": grant["startup_record_sha256"],
+                              "selected_main_config_sha256": main["SHA256"],
+                              "selected_release_binary_sha256": selected["executable"]["sha256"],
+                              "publisher_grant_sha256": hashlib.sha256(raw).hexdigest(),
+                              "role_log_selection": d16_role_log_selection(man, manifest_roles[role], native)})
+        return result | {"status": "PUBLISHED-GRANT-ROSTER",
+                         "native_package_sha256": man["native_package_identity"]["sha256"],
+                         "selected_release_binary_sha256": selected["executable"]["sha256"],
+                         "node": man["node"],
+                         "deploy_commit": man["frozen_operator"]["canonical_deploy_commit"],
+                         "published_grant_count": len(published),
+                         "role_grants": published}
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        # A missing public projection does not alter launch or shutdown results
+        # and cannot turn a grant into an authenticated aggregate observation.
+        return result | {"status": "UNAVAILABLE", "published_grant_count": None, "role_grants": None}
+
+
 def main():
     manifest_path, digest, work, mode, *rest = sys.argv[1:]
     raw = Path(manifest_path).read_bytes()
@@ -495,9 +774,12 @@ def main():
         phases = ["preflight", "gascheck", "viewtest"]
     else:
         raise SystemExit(__doc__)
+    client_source = private_lifecycle_source(man, manifest_path, digest, mode)
     work = Path(work); os.umask(0o077); work.mkdir()          # must be fresh
     adm = work / "admission"; adm.mkdir(); staging = work / "grant-staging"; staging.mkdir()
     (adm / "operator.json").write_text(json.dumps({"mode": "original", "startup_anchor": anchor, "overlay": overlay}) + "\n")
+    if client_source is not None:
+        publish_private_source_manifest(adm, manifest_path, digest)
     out = work / "out"; out.mkdir()
     # role views: read-only working directories, fresh writable store and writer leaves (requirement B)
     nwd = root / "node_working_dirs"; view = work / "view-node_working_dirs"; view.mkdir()
@@ -610,16 +892,22 @@ exit $rc
     stop = threading.Event(); log = {}
     thread = threading.Thread(target=publisher, args=(stop, child.pid, roles, facts, adm, staging, log, mode == "viewtest"))
     thread.start()
-    rc = child.wait(); stop.set(); thread.join()
+    client_thread = threading.Thread(target=private_lifecycle_publisher, args=(stop, child.pid, client_source, facts, adm, staging, log))
+    client_thread.start()
+    rc = child.wait(); stop.set(); thread.join(); client_thread.join()
     (out / "PUBLISHER.json").write_text(json.dumps(log, indent=1) + "\n")
     try:
         inner_result = json.loads((out / "RESULT.json").read_text())
     except (OSError, ValueError):
         inner_result = {}
     inside = inner_result.get("start_inside_window") is True
-    print(json.dumps({"bwrap_exit": rc, "result": str(out / "RESULT.json"), "grants_issued": sorted(log.get("issued", {})),
-                      "start_began_unix": inner_result.get("start_began_unix"), "start_inside_window": inside,
-                      "window_report": "inside the operator window" if inside else "OUTSIDE the operator window"}))
+    summary = {"bwrap_exit": rc, "result": str(out / "RESULT.json"), "grants_issued": sorted(log.get("issued", {})),
+               "start_began_unix": inner_result.get("start_began_unix"), "start_inside_window": inside,
+               "window_report": "inside the operator window" if inside else "OUTSIDE the operator window"}
+    issuance = d16_role_grant_issuance(man, digest, mode, facts, roles, rec, log.get("issued"))
+    if issuance is not None:
+        summary["d16_role_grant_issuance"] = issuance
+    print(json.dumps(summary))
     return rc
 
 
