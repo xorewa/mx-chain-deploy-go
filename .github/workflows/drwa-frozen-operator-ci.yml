@@ -27,8 +27,10 @@ jobs:
         run: |
           set -euo pipefail
           unshare --user --map-root-user --net -- bash -euo pipefail -c '
-            python3 --version
+            python=$(find "$RUNNER_TOOL_CACHE/Python" -path "*/3.12.*/x64/bin/python3.12" -type f | sort -V | tail -1)
+            test -n "$python"
+            "$python" --version
             node --version
-            python3 -m unittest discover -s operator/localnet -p "test_*.py" -v
+            "$python" -m unittest discover -s operator/localnet -p "test_*.py" -v
             node --check operator/localnet/sdk_read_l8.cjs
           '

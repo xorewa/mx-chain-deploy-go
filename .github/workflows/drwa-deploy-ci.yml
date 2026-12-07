@@ -108,7 +108,20 @@ jobs:
           expected = set(roots.split('|'))
           package = 'github.com/multiversx/mx-chain-deploy-go/cmd/filegen'
           runs, passes, terminal = collections.Counter(), collections.Counter(), []
-          children = 0
+          expected_children = {
+              'TestPublicLoaderReceiptRejectsIncompleteOrDifferentOrdinaryInputs/missing_full_archive',
+              'TestPublicLoaderReceiptRejectsIncompleteOrDifferentOrdinaryInputs/missing_ordinary_ratings',
+              'TestPublicLoaderReceiptRejectsIncompleteOrDifferentOrdinaryInputs/missing_active_gas',
+              'TestPublicLoaderReceiptRejectsIncompleteOrDifferentOrdinaryInputs/different_expected_executable',
+              'TestPublicLoaderReceiptRejectsIncompleteOrDifferentOrdinaryInputs/different_public_member_digest',
+              'TestPublicLoaderReceiptRejectsIncompleteOrDifferentOrdinaryInputs/malformed_ordinary_P2P_TOML',
+              'TestPublicLoaderReceiptRejectsIncompleteOrDifferentOrdinaryInputs/malformed_ordinary_gas_TOML',
+              'TestPublicLoaderReceiptOrdinaryManifestInputErrors/malformed_JSON',
+              'TestPublicLoaderReceiptOrdinaryManifestInputErrors/incomplete_identity',
+              'TestPublicLoaderReceiptOrdinaryManifestInputErrors/missing_root',
+              'TestPublicLoaderReceiptOrdinaryManifestInputErrors/unknown_schedule_name',
+          }
+          child_runs, child_passes = collections.Counter(), collections.Counter()
           for line in pathlib.Path(path).read_text().splitlines():
               row = json.loads(line)
               action, test = row.get('Action'), row.get('Test')
@@ -122,15 +135,22 @@ jobs:
               if root not in expected or action in ('fail', 'skip'):
                   raise SystemExit('unexpected public-loader test event')
               if '/' in test:
-                  children += action == 'pass'
+                  if test not in expected_children:
+                      raise SystemExit('unexpected public-loader subtest')
+                  if action == 'run':
+                      child_runs[test] += 1
+                  elif action == 'pass':
+                      child_passes[test] += 1
               elif action == 'run':
                   runs[test] += 1
               elif action == 'pass':
                   passes[test] += 1
           wanted = collections.Counter({root: 1 for root in expected})
-          if runs != wanted or passes != wanted or children != 10 or terminal != ['pass']:
+          wanted_children = collections.Counter({test: 1 for test in expected_children})
+          if (runs != wanted or passes != wanted or child_runs != wanted_children
+                  or child_passes != wanted_children or terminal != ['pass']):
               raise SystemExit('public-loader receipt test census failed')
-          print(f'{sum(passes.values())}/{len(expected)} roots, {children} subtest passes')
+          print(f'{sum(passes.values())}/{len(expected)} roots, {sum(child_passes.values())} subtest passes')
           VERIFY
           done
           OFFLINE
