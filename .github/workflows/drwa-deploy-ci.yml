@@ -13,7 +13,7 @@ jobs:
   conventional:
     # Manual dispatch is limited to the same repository and development ref.
     if: github.repository == 'xorewa/mx-chain-deploy-go' && github.ref == 'refs/heads/drwa/sp2/sp2-13-deploy-ef8'
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       GOTOOLCHAIN: local
@@ -57,6 +57,15 @@ jobs:
           node_dir=$(go mod download -json "github.com/xorewa/mx-chain-go@$node_version" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Dir"])')
           (cd "$node_dir"; go mod download; go mod verify)
           echo "DRWA_DERIVATION_NODE_DIR=$node_dir" >> "$GITHUB_ENV"
+      - name: Install declared package-test prerequisites
+        # The sealed monitor calls /usr/bin/python3 directly. The package
+        # requires Python >=3.11; the runner image must satisfy that floor.
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -I -B -c 'import hashlib, sys; assert sys.version_info >= (3, 11); assert callable(hashlib.file_digest)'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap iproute2 util-linux
+          test -x /usr/bin/bwrap
       - name: Establish isolated offline execution
         # Fail closed if this runner's existing security policy denies namespaces.
         # Never change runner-wide kernel settings or fall back to networked tests.
@@ -78,14 +87,22 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
           set -euo pipefail
+          package="$PWD/operator/localnet/package"
+          python=$(find "$RUNNER_TOOL_CACHE/Python" -path "*/3.12.*/x64/bin/python3.12" -type f | sort -V | tail -1)
+          test -n "$python"
+          # Bring up only the private loopback for the positive control.
+          # Drop namespace-root's DAC overrides before running the tests so
+          # the existing unreadable-directory assertions retain their meaning.
+          unshare --user --map-root-user --net -- bash -euo pipefail -c '
+            ip link set lo up
+            exec setpriv --bounding-set=-dac_override,-dac_read_search --inh-caps=-all --ambient-caps=-all --no-new-privs "$@"
+          ' -- "$python" -m unittest discover -s "$package" -p "test_*.py" -v
+          # The native derivation invocation retains its original identity,
+          # isolation and inputs, separate from the loopback test namespace.
           unshare --user --map-current-user --net -- bash -euo pipefail -c '
-            package="$PWD/operator/localnet/package"
-            python=$(find "$RUNNER_TOOL_CACHE/Python" -path "*/3.12.*/x64/bin/python3.12" -type f | sort -V | tail -1)
-            test -n "$python"
-            "$python" -m unittest discover -s "$package" -p "test_*.py" -v
             cd "$DRWA_DERIVATION_NODE_DIR"
-            go test -count=1 -p=2 "$package/derivation/main.go" "$package/derivation/main_test.go"
-          '
+            go test -count=1 -p=2 "$1/derivation/main.go" "$1/derivation/main_test.go"
+          ' -- "$package"
       - name: Supplemental public owning-loader receipt tests (normal and race)
         env:
           GOPROXY: 'off'
