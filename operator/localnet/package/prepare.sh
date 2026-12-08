@@ -8,6 +8,26 @@ mode=${7:-ordinary}
 if [[ "$mode" == --d16-qualification && "${DRWA_LIFECYCLE_PROOF:-0}" != 0 ]]; then
  echo 'D16 qualification preparation is separate from lifecycle proof' >&2; exit 2
 fi
+case "${DRWA_SP2_13_PROCEDURES:-}" in
+ '') ;;
+ op05) [[ "${DRWA_ORDINARY_TRANSACTIONS:-0}" == 1 ]] || {
+     echo 'SP2-13 procedures need the ordinary runtime' >&2; exit 2; }
+     [[ "${DRWA_SP2_13_OP05_PART:-}" == 1 || "${DRWA_SP2_13_OP05_PART:-}" == 2 ]] || {
+     echo 'invalid SP2-13 OP-05 part selector' >&2; exit 2; } ;;
+ composed) [[ "${DRWA_ORDINARY_TRANSACTIONS:-0}" == 1 ]] || {
+     echo 'SP2-13 procedures need the ordinary runtime' >&2; exit 2; }
+     [[ -z "${DRWA_SP2_13_OP05_PART:-}" ]] || {
+     echo 'an OP-05 part is selected only with op05' >&2; exit 2; } ;;
+ op10) [[ "$mode" == ordinary && "${DRWA_ORDINARY_TRANSACTIONS:-0}" == 0 && "${DRWA_LIFECYCLE_PROOF:-0}" == 0 && -z "${DRWA_SP2_13_OP05_PART:-}" ]] || {
+     echo 'OP-10 passive selection refuses other runtime selections or OP-05 parts' >&2; exit 2; } ;;
+ *) echo 'invalid SP2-13 procedure selector' >&2; exit 2 ;;
+esac
+case "${DRWA_ORDINARY_TRANSACTIONS:-0}" in
+ 0) ;;
+ 1) [[ "$mode" == ordinary && "${DRWA_LIFECYCLE_PROOF:-0}" == 0 ]] || {
+     echo 'ordinary transactions are separate from D16 and lifecycle proof' >&2; exit 2; } ;;
+ *) echo 'invalid ordinary transaction selector' >&2; exit 2 ;;
+esac
 here=$(cd "$(dirname "$0")" && pwd)
 deploy=$(git -C "$here" rev-parse --show-toplevel)
 node_repo=$(realpath -e "$2"); proxy_repo=$(realpath -e "$3"); material_repo=$(realpath -e "$5")
@@ -58,6 +78,9 @@ case "${DRWA_LIFECYCLE_PROOF:-0}" in
  1) bash "$here/lifecycle/build-runner.sh" "$a" "$material_repo" "$material_commit" ;;
  *) echo "invalid lifecycle proof selector" >&2; exit 2 ;;
 esac
+if [[ "${DRWA_ORDINARY_TRANSACTIONS:-0}" == 1 ]]; then
+ bash "$here/lifecycle/build-ordinary-runner.sh" "$a" "$material_repo" "$material_commit"
+fi
 PYTHONDONTWRITEBYTECODE=1 python3 "$here/write-overrides.py" "$a"
 export LOCAL_OVERRIDES="$pkg/local-overrides.sh"
 bash "$a/pinned/node-source/scripts/testnet/config.sh" >"$a/config-generation.log" 2>&1

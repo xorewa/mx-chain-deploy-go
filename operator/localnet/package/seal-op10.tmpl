@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""OP-10 passive static review; no launch or admission. ASSEMBLY EXPECTED_MANIFEST_SHA256."""
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent))
+from launch_startup_view import op10_receipt_members, session_phases
+from templates.monitor import validate_reassignment_roles
+
+
+def review(assembly, expected):
+    path = assembly / "manifest.json"
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("OP-10 manifest digest differs")
+    man = json.loads(raw)
+    root = op10_receipt_members(man, assembly)
+    for name in ("reassignment_receipt.py", "templates/monitor.py"):
+        if (root / name).read_bytes() != (HERE / name).read_bytes():
+            raise ValueError("OP-10 receipt source differs from signed source")
+    validate_reassignment_roles(man["roles"])
+    phases = session_phases(man, "session")
+    if phases != ["preflight", "gascheck", "start", "health", "status", "op10", "shutdown"]:
+        raise ValueError("OP-10 passive phase selection differs")
+    return {"status": "STATIC-SELECTION-ONLY-UNADMITTED",
+            "manifest_sha256": expected, "phases": phases,
+            "observations": man["sp2_13_op10"]["observations"],
+            "observation_status": "REQUIRED_AT_LAUNCH"}
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        raise SystemExit(__doc__)
+    print(json.dumps(review(Path(sys.argv[1]).resolve(strict=True), sys.argv[2]), sort_keys=True))

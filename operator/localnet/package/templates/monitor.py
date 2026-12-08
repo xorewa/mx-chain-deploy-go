@@ -1,19 +1,44 @@
 import hashlib,ipaddress,json,time,urllib.request,sys,subprocess,os,re
+import http.client as http_client
 from pathlib import Path
 http=urllib.request.build_opener(urllib.request.ProxyHandler({}))
 PROC_ROOT=Path('/proc')
+def require(condition, check, actual, expected, **context):
+ if not condition:
+  print(json.dumps({'kind':'ordinary-assertion-failure','check':check,'actual':actual,
+                    'expected':expected,**context},sort_keys=True),flush=True)
+  raise AssertionError(check)
 def get(port,path):
  with http.open(f'http://127.0.0.1:{port}{path}',timeout=3) as r:
-  assert r.status==200
+  require(r.status==200,'HTTP status',r.status,200,port=port,path=path)
   d=json.load(r)
- assert d['code']=='successful' and d['error']==''
+ require(d['code']=='successful' and d['error']=='','API response',
+         {'code':d['code'],'errorEmpty':d['error']==''},
+         {'code':'successful','errorEmpty':True},port=port,path=path)
  return d
+NET_TOKENS={'tcp':(12,17),'tcp6':(12,17),'udp':(13,),'udp6':(13,)}
+def net_rows(name,text):
+ # One complete /proc/net/<name> table: newline-terminated, its header, then rows of the kernel's form (slot,
+ # local and remote address:port of the family's width, state, and the token count of the protocol); anything
+ # else raises, never a shorter table.
+ width=32 if name.endswith('6') else 8
+ if not text.endswith('\n'):raise ValueError('socket table incomplete: '+name)
+ lines=text[:-1].split('\n')
+ if lines[0].split()[:2]!=['sl','local_address']:raise ValueError('socket table header differs: '+name)
+ rows=[]
+ for line in lines[1:]:
+  f=line.split()
+  if (len(f) not in NET_TOKENS[name] or not re.fullmatch(r'[0-9]+:',f[0])
+      or not all(re.fullmatch('[0-9A-F]{%d}:[0-9A-F]{4}'%width,x) for x in f[1:3]) or not re.fullmatch('[0-9A-F]{2}',f[3])):
+   raise ValueError('socket row incomplete: '+name)
+  rows.append(f)
+ return rows
 def listeners():
  seen=0; bad=[]
  for name,family in (('tcp',4),('tcp6',6),('udp',4),('udp6',6)):
   with open('/proc/net/'+name) as fd:
-   for line in fd.readlines()[1:]:
-    f=line.split()
+   text=fd.read()
+  for f in net_rows(name,text):
     if name.startswith('tcp') and f[3]!='0A':continue
     h,p=f[1].split(':'); raw=bytes.fromhex(h)
     addr=ipaddress.ip_address(raw[::-1] if family==4 else b''.join(raw[i:i+4][::-1] for i in range(0,16,4)))
@@ -21,15 +46,161 @@ def listeners():
     if not(addr.is_loopback or (getattr(addr,'ipv4_mapped',None) and addr.ipv4_mapped.is_loopback)):bad.append(f'{name} {addr}:{int(p,16)}')
  if not seen or bad:raise RuntimeError(f'Listener check failed: {seen} sockets; non-loopback {bad}')
  return seen
-def snapshot():
+def validator_placement(role, metrics):
+ # Only the existing public status metrics; no key or raw identifier retained.
+ # Missing data is explicitly unavailable and cannot establish reassignment.
+ if not isinstance(metrics,dict):return {'role':role,'available':False}
+ key=metrics.get('erd_public_key_block_sign')
+ fields={k:metrics.get(v) for k,v in (
+     ('epoch','erd_epoch_number'),('shard','erd_shard_id'),
+     ('round','erd_current_round'),('nonce','erd_nonce'),
+     ('highestFinalNonce','erd_highest_final_nonce'))}
+ if (metrics.get('erd_node_type')!='validator' or type(metrics.get('erd_is_syncing')) is not int
+     or metrics.get('erd_is_syncing')!=0
+     or not isinstance(key,str) or not re.fullmatch(r'[0-9a-fA-F]{192}',key)
+     or any(type(v) is not int or v<0 for v in fields.values())
+     or fields['shard'] not in (0,1,2,4294967295)
+     or not 0<fields['highestFinalNonce']<=fields['nonce']):
+  return {'role':role,'available':False}
+ return {'role':role,'available':True,'identitySha256':hashlib.sha256(bytes.fromhex(key)).hexdigest(),**fields}
+
+def observed_reassignments(previous, current):
+ # A passive observation is not a forced shuffle, admission or recovery claim.
+ # Require the same public validator identity in adjacent epoch samples.
+ # A repeated role or identity makes the corresponding sample ambiguous.
+ def unique(rows):
+  roles=[r['role'] for r in rows]
+  identities=[r['identitySha256'] for r in rows if r['available']]
+  return len(roles)==len(set(roles)) and len(identities)==len(set(identities))
+ if not unique(previous) or not unique(current):return []
+ by_role={row['role']:row for row in previous if row['available']}
+ changes=[]
+ for after in current:
+  before=by_role.get(after['role'])
+  if (before is not None and after['available']
+      and before['identitySha256']==after['identitySha256']
+      and after['epoch']==before['epoch']+1
+      and after['round']>before['round'] and before['shard']!=after['shard']):
+   changes.append({'role':after['role'],'before':before,'after':after})
+ return changes
+
+OBSERVER_PORT={0:10000,1:10001,2:10002,4294967295:10003}
+def validate_reassignment_roles(roles):
+ # The passive reader is bound to the fixed native topology. Check the sealed
+ # role/port bindings before attributing a read to a validator or observer.
+ expected={f'validator{i}':(9500+i,None) for i in range(8)}
+ expected.update({f'observer{i}':(port,str(shard) if shard!=4294967295 else 'metachain')
+                  for i,(shard,port) in enumerate(OBSERVER_PORT.items())})
+ seen=set()
+ def operand(argv,flag):
+  hits=[i for i,x in enumerate(argv) if x==flag]
+  if len(hits)!=1 or hits[0]+1>=len(argv):
+   raise ValueError('reassignment role operand missing or ambiguous: '+flag)
+  return argv[hits[0]+1]
+ for row in roles:
+  role=row['id']; argv=row['argv']
+  if role not in expected or role in seen:
+   raise ValueError('reassignment role census differs')
+  seen.add(role)
+  port,shard=expected[role]
+  if operand(argv,'-rest-api-interface')!=f'127.0.0.1:{port}':
+   raise ValueError('reassignment REST role binding differs: '+role)
+  if shard is not None:
+   if operand(argv,'-destination-shard-as-observer')!=shard:
+    raise ValueError('reassignment observer shard binding differs: '+role)
+  elif '-destination-shard-as-observer' in argv:
+   raise ValueError('reassignment validator carries observer shard: '+role)
+ if seen!=set(expected):
+  raise ValueError('reassignment role census incomplete')
+HEX64=re.compile(r'[0-9a-f]{64}')
+def quiet_get(port,path):
+ # The same loopback read as get(), returning None instead of reporting an assertion row.
+ try:
+  with http.open(f'http://127.0.0.1:{port}{path}',timeout=3) as r:
+   d=json.load(r)
+ except (OSError,ValueError,http_client.HTTPException):
+  return None
+ if not isinstance(d,dict) or d.get('code')!='successful' or d.get('error')!='':return None
+ return d.get('data')
+def block_coordinates(block,shard,nonce):
+ if not isinstance(block,dict):return None
+ c={k:block.get(k) for k in ('shard','nonce','round','hash','stateRootHash')}
+ if (type(c['shard']) is not int or type(c['nonce']) is not int
+     or c['shard']!=shard or c['nonce']!=nonce or type(c['round']) is not int or c['round']<0
+     or not isinstance(c['hash'],str) or not HEX64.fullmatch(c['hash'])
+     or not isinstance(c['stateRootHash'],str) or not HEX64.fullmatch(c['stateRootHash'])):return None
+ return c
+def reconcile_reassignment(change,read=None,clock=time.monotonic,sleep=time.sleep,deadline=None):
+ # Runbook OP-10 (validate actual continuation and observer accuracy before affected service resumes): after a
+ # detected placement change, the same public validator identity continues in its new shard, not syncing and
+ # final above the change sample, and the new shard's sealed observer agrees with it on the block coordinates
+ # (shard, nonce, round, hash, state root) at their common final nonce. Read-only; no node is changed.
+ read=read or quiet_get
+ role,after=change['role'],change['after']
+ shard=after['shard']; vport=9500+int(role[len('validator'):]); oport=OBSERVER_PORT[shard]
+ deadline=clock()+30 if deadline is None else deadline
+ last=None
+ while True:
+  v=read(vport,'/node/status'); o=read(oport,'/node/status')
+  vm=(v or {}).get('metrics') or {}; om=(o or {}).get('metrics') or {}
+  placement=validator_placement(role,vm)
+  last={'validator':placement,'observer':{'shard':om.get('erd_shard_id'),'syncing':om.get('erd_is_syncing'),
+        'highestFinalNonce':om.get('erd_highest_final_nonce')}}
+  if (placement['available'] and placement['identitySha256']==after['identitySha256'] and placement['shard']==shard
+      and placement['epoch']>=after['epoch'] and placement['round']>=after['round']
+      and type(om.get('erd_shard_id')) is int and om.get('erd_shard_id')==shard
+      and type(om.get('erd_is_syncing')) is int and om.get('erd_is_syncing')==0
+      and type(om.get('erd_highest_final_nonce')) is int):
+   common=min(placement['highestFinalNonce'],om['erd_highest_final_nonce'])
+   last['commonFinalNonce']=common
+   if common>after['highestFinalNonce']:
+    vb=block_coordinates(((read(vport,f'/block/by-nonce/{common}') or {}).get('block')),shard,common)
+    ob=block_coordinates(((read(oport,f'/block/by-nonce/{common}') or {}).get('block')),shard,common)
+    last.update(validatorBlock=vb,observerBlock=ob)
+    if vb is not None and vb==ob:
+     return {'role':role,'shard':shard,'status':'PASS','changeFinalNonce':after['highestFinalNonce'],**last}
+  if clock()>=deadline:
+   return {'role':role,'shard':shard,'status':'FAIL','changeFinalNonce':after['highestFinalNonce'],**last}
+  sleep(1)
+def reconcile_reassignments(changes,read=None,clock=time.monotonic,sleep=time.sleep,seconds=30):
+ # The latest detected change of each validator is reconciled, within one shared bound.
+ latest={}
+ for change in changes:latest[change['role']]=change
+ deadline=clock()+seconds
+ return [reconcile_reassignment(c,read,clock,sleep,deadline) for _,c in sorted(latest.items())]
+
+def report_reassignment_reconciliation(changes,reconcile=reconcile_reassignments):
+ # OBSERVED is not a qualification result: each affected validator's continuation and its new shard observer's
+ # agreement are reconciled before the session continues; a failed reconciliation fails the health step.
+ reconciled=reconcile(changes)
+ expected={c['role']:c['after']['shard'] for c in changes}
+ actual=[(r.get('role'),r.get('shard')) for r in reconciled]
+ complete=(len(actual)==len(expected) and all(type(shard) is int for _,shard in actual)
+           and dict(actual)==expected)
+ status=('NOT_APPLICABLE' if not changes and not reconciled else
+         'PASS' if changes and complete and all(r['status']=='PASS' for r in reconciled) else 'FAIL')
+ print(json.dumps({'kind':'passive-epoch-reassignment-reconciliation','status':status,
+                   'validators':reconciled},sort_keys=True),flush=True)
+ if status=='FAIL':
+  raise RuntimeError('post-reassignment continuation or observer reconciliation failed')
+ return status
+
+def snapshot(placements=None):
  rows={}
  for i,shard in enumerate([0,1,2,4294967295]):
   d=get(10000+i,'/node/status')['data']['metrics']
-  assert d['erd_shard_id']==shard and d['erd_is_syncing']==0
+  context={'role':f'observer{i}','port':10000+i,'round':d['erd_current_round'],
+           'nonce':d['erd_nonce'],'connectedNodes':d.get('erd_connected_nodes')}
+  require(d['erd_shard_id']==shard,'observer shard',d['erd_shard_id'],shard,**context)
+  require(d['erd_is_syncing']==0,'observer syncing',d['erd_is_syncing'],0,**context)
   rows[str(shard)]={'round':d['erd_current_round'],'nonce':d['erd_nonce'],'highest_final_nonce':d.get('erd_highest_final_nonce')}
  for i in range(8):
   d=get(9500+i,'/node/status')['data']['metrics']
-  assert d['erd_is_syncing']==0 and d['erd_nonce']>=1
+  context={'role':f'validator{i}','port':9500+i,'round':d.get('erd_current_round'),
+           'shard':d.get('erd_shard_id'),'connectedNodes':d.get('erd_connected_nodes')}
+  require(d['erd_is_syncing']==0,'validator syncing',d['erd_is_syncing'],0,**context)
+  require(d['erd_nonce']>=1,'validator nonce',d['erd_nonce'],{'minimum':1},**context)
+  if placements is not None: placements.append(validator_placement(f'validator{i}',d))
  return rows
 def confirm_termui_shard1(cmd, timeout=20, pane_target='sp2-termui:0.0'):
  # Same exact native pane identity; wait for the live UI to render it.
@@ -40,7 +211,9 @@ def confirm_termui_shard1(cmd, timeout=20, pane_target='sp2-termui:0.0'):
   except (OSError,subprocess.CalledProcessError):
    raise RuntimeError('TermUI pane observation unavailable') from None
   if re.search(r'\(Shard 1 - observer( - [^)]*)?\)',p.stdout): return
-  if time.monotonic()>=deadline:raise AssertionError('TermUI shard-1 observer identity not rendered within bound')
+  if time.monotonic()>=deadline:
+   require(False,'TermUI shard-1 observer identity not rendered within bound',
+           {'matched':False},{'matched':True,'timeoutSeconds':timeout})
   time.sleep(2)
 
 def pane_inventory(text):
@@ -49,7 +222,8 @@ def pane_inventory(text):
  sessions={}
  pane_ids=set()
  termui_command=None
- for line in text.splitlines():
+ if not text.endswith('\n'):raise RuntimeError('invalid package pane inventory')
+ for line in text[:-1].split('\n'):
   fields=line.split('\t')
   if len(fields)!=5:raise RuntimeError('invalid package pane inventory')
   name,sid,pane,pid,command=fields
@@ -67,7 +241,10 @@ def pane_inventory(text):
  return sessions,termui_command
 
 def process_argv(process):
- return (process/'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+ # A complete /proc cmdline record only: NUL-terminated fields; an incomplete one raises, never a shorter argv.
+ raw=(process/'cmdline').read_bytes()
+ if not raw.endswith(b'\0'):raise ValueError('command line record incomplete')
+ return raw[:-1].split(b'\0')
 
 def termui_process_matches(pid,node_dir,expected):
  # Native terminal.sh execs timeout with the selected TermUI command. Do not
@@ -79,10 +256,22 @@ def termui_process_matches(pid,node_dir,expected):
  except (OSError,ValueError):
   return False
 
+STAT_FIELDS=52
+def stat_fields(process):
+ # One complete /proc/<pid>/stat record: '<pid> (<comm>) <state> ' and 49 integers, newline-terminated, of this
+ # pid; anything else raises, never a partial record. Never retain comm text.
+ text=(process/'stat').read_text()
+ close=text.rfind(')'); head=text[:close]
+ if close<0 or not text.endswith('\n') or text[close+1:close+2]!=' ' or ' (' not in head or head.split(' (',1)[0]!=process.name:
+  raise ValueError('stat record incomplete')
+ fields=text[close+2:].split()
+ if len(fields)!=STAT_FIELDS-2 or not re.fullmatch('[A-Za-z]',fields[0]) or not all(re.fullmatch('-?[0-9]+',f) for f in fields[1:]):
+  raise ValueError('stat record incomplete')
+ return fields
 def process_identity(process):
  # Linux stat fields after the closing comm parenthesis: state (3),
- # parent PID (4), and process start ticks (22). Never retain comm text.
- fields=(process/'stat').read_text().rpartition(')')[2].split()
+ # parent PID (4), and process start ticks (22), from a complete record.
+ fields=stat_fields(process)
  parent,ticks=fields[1],fields[19]
  if not re.fullmatch(r'[0-9]+',parent) or not re.fullmatch(r'[0-9]+',ticks):
   raise ValueError('invalid native process identity')
@@ -90,11 +279,12 @@ def process_identity(process):
 
 def timeout_child(pane,pid):
  # The native timeout has exactly one direct TermUI child. Do not scan any
- # other process or descendant.
- children=(pane/'task'/str(pid)/'children').read_text().split()
- if len(children)!=1 or not re.fullmatch(r'[1-9][0-9]*',children[0]):
+ # other process or descendant. The kernel record is each child pid followed by one space (fs/proc/array.c
+ # children_seq_show "%d "): exactly one complete entry, never a shorter or cut one.
+ child=re.fullmatch(r'([1-9][0-9]*) ',(pane/'task'/str(pid)/'children').read_text())
+ if child is None:
   raise ValueError('native TermUI timeout child unavailable')
- return int(children[0])
+ return int(child.group(1))
 
 def executing_termui_image(pane_pid,pane_command,node_dir,expected,selected_digest):
  # Bind the executing image to the package pane, the direct timeout child
@@ -186,15 +376,33 @@ def visibility_receipt(cmd,manifest,package_root):
  return {'termui_shard1':True,'sessions':sessions,'termui':{'target_endpoint':target,'observed_command':expected,'selected_package_binary_sha256':digest,**image}}
 
 def main():
- start=snapshot()
+ previous=[]
+ start=snapshot(previous)
+ print(json.dumps({'kind':'passive-epoch-initial-placements','validatorPlacements':previous},
+                  sort_keys=True),flush=True)
  deadline=time.monotonic()+180
+ changes=[]
  while True:
   count=listeners()
-  h=snapshot()
-  print(json.dumps({'sample_unix':time.time(),'listeners':count,'heights':h}),flush=True)
+  current=[]
+  h=snapshot(current)
+  changes.extend(observed_reassignments(previous,current))
+  print(json.dumps({'sample_unix':time.time(),'listeners':count,'heights':h,
+                    'validatorPlacements':current}),flush=True)
+  previous=current
   if all(h[k]['round']-start[k]['round']>=20 and h[k]['nonce']-start[k]['nonce']>=20 for k in start): break
   if time.monotonic()>=deadline:raise RuntimeError('20 rounds of observed block production not achieved')
   time.sleep(6)
+ print(json.dumps({'kind':'passive-epoch-reassignment',
+                   'status':'OBSERVED' if changes else 'NOT_OBSERVED',
+                   'changes':changes},sort_keys=True),flush=True)
+ if changes:
+  try:
+   with (Path(__file__).resolve().parent/'manifest.json').open() as f: selected=json.load(f)
+   validate_reassignment_roles(selected['roles'])
+  except (OSError,ValueError,KeyError,TypeError):
+   raise RuntimeError('sealed reassignment role bindings unavailable') from None
+ report_reassignment_reconciliation(changes)
  print(json.dumps({'proxy_config':get(7950,'/network/config')}),flush=True)
  for shard in [0,1,2,4294967295]:
   print(json.dumps({'shard':shard,'proxy_status':get(7950,f'/network/status/{shard}')}),flush=True)

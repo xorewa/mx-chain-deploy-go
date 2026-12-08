@@ -71,6 +71,14 @@ class FrozenOperatorTests(unittest.TestCase):
                          {"path": str(manifest), "sha256": digest})
         with self.assertRaises(FileExistsError):
             publish_private_source_manifest(admission, manifest, digest)
+        # F34-04: the runtime list is complete records only: without its final newline it is refused, even sealed.
+        complete = index.read_bytes()
+        for cut in (complete[:-1], complete + b"\n", complete.replace(b"  ", b" ", 1)):
+            index.write_bytes(cut)
+            sealed = dict(man, lifecycle_runtime_sha256=hashlib.sha256(cut).hexdigest())
+            with self.subTest(cut=cut[-20:]), self.assertRaisesRegex(ValueError, "runtime entry is invalid"):
+                private_lifecycle_source(sealed, manifest, digest, "session")
+        index.write_bytes(complete)
         # Missing actual runtime is an ordinary unavailable dependency.
         script.unlink()
         with self.assertRaises((FileNotFoundError, ValueError)):
@@ -354,8 +362,13 @@ PLATFORM_ROOT = str(OPERATOR_ROOT / "inputs" / "platform")
         # Pure text fixtures only: neither module nor stand-in is executed.
         import re
         tree = ast.parse((SOURCE / "launch_startup_view.py").read_text(encoding="utf-8"))
-        checker = next(n.value.value for n in tree.body if isinstance(n, ast.Assign)
-                       and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "CHECKER")
+        # CHECKER is STRICT_PROC + its own text (F34-04): both literals, read from the source, never executed.
+        literals = {n.targets[0].id: n.value for n in tree.body if isinstance(n, ast.Assign)
+                    and isinstance(n.targets[0], ast.Name) and n.targets[0].id in ("STRICT_PROC", "CHECKER")}
+        joined = literals["CHECKER"]
+        self.assertIsInstance(joined, ast.BinOp)
+        self.assertEqual((joined.left.id, type(joined.op)), ("STRICT_PROC", ast.Add))
+        checker = literals["STRICT_PROC"].value + joined.right.value
         def helper(t):
             return next(n for n in t.body if isinstance(n, ast.FunctionDef)
                         and n.name == "mountinfo_path")

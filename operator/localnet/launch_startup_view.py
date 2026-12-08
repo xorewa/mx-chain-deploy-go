@@ -64,6 +64,13 @@ after "sdkread" and before "shutdown", behind the same listener guard:
              upstream's multiShardCoordinator.ComputeIdFromBytes (3 shards) places in that shard. Refused if the
              file is unreadable, any address fails bech32 decoding, a shard has no address, or a selected
              address is not literally present in the file. Addresses only; no key file is read.
+SP2-13 (Runbook OP-05 and the Plan UQ-07 composed fault; run only after review and the coordinator's admission): in
+session and diagnose modes, phases "op05" and "composed" are added only when the sealed manifest lists them in
+sp2_13_procedures. They run inside the same bubblewrap namespaces after the mode's last read phase and before
+"shutdown", op05 before composed, followed after "shutdown" by "sp213exit": op05 and sp213exit as the sealed
+assembly's restart_procedure.py, composed as its composed_fault.py (each sealed in ordinary-runtime.sha256, with
+role_restart.py and restart_procedure.py they import), bounded by the package's native runtime limit
+(LOCALNET_MAX_SECONDS of the sealed local-overrides.sh).
 v2 timing record: the inner runner records began_unix and ended_unix for every step; RESULT.json carries
 start_began_unix (the start step's began_unix) and start_inside_window (manifest clock.operator_window,
 inclusive bounds as W1); a run whose start began outside the window, or never began, is reported outside.
@@ -185,12 +192,75 @@ print(json.dumps(report, indent=1))
 sys.exit(0 if ok else 1)
 '''
 
-LISTENERS = r'''
+STRICT_PROC = r"""
+import re as _re
+# Complete /proc records only (shared by this launcher and its embedded probes): a record that is truncated, of
+# another pid, or not of the kernel's form raises ValueError, never a shorter or default record.
+def proc_lines(text, what):
+    if not text.endswith("\n"):
+        raise ValueError(what + " record incomplete")
+    return text[:-1].split("\n")
+def proc_stat(text, pid):
+    close = text.rfind(")"); head = text[:close]
+    if (close < 0 or not text.endswith("\n") or text[close + 1:close + 2] != " " or " (" not in head
+            or head.split(" (", 1)[0] != str(pid)):
+        raise ValueError("stat record incomplete")
+    fields = text[close + 2:].split()
+    if (len(fields) != 50 or not _re.fullmatch("[A-Za-z]", fields[0])
+            or not all(_re.fullmatch("-?[0-9]+", f) for f in fields[1:])):
+        raise ValueError("stat record incomplete")
+    return fields
+def proc_cmdline(raw):
+    if raw and not raw.endswith(b"\0"):
+        raise ValueError("command line record incomplete")
+    return raw.split(b"\0")[:-1]
+def proc_id_map(text):
+    rows = []
+    for line in proc_lines(text, "id map"):
+        f = line.split()
+        if len(f) != 3 or not all(_re.fullmatch("[0-9]+", x) for x in f):
+            raise ValueError("id map row incomplete")
+        rows.append(tuple(map(int, f)))
+    return rows
+def proc_status(text):
+    out = {}
+    for line in proc_lines(text, "status"):
+        key, sep, value = line.partition(":\t")
+        if not sep or not key or key in out:
+            raise ValueError("status row incomplete")
+        out[key] = value
+    return out
+def proc_mounts(text):
+    rows = []
+    for line in proc_lines(text, "mountinfo"):
+        f = line.split(" ")
+        if len(f) < 10 or "-" not in f[6:] or not _re.fullmatch("[0-9]+", f[0]):
+            raise ValueError("mountinfo row incomplete")
+        rows.append(f)
+    return rows
+NET_TOKENS = {"tcp": (12, 17), "tcp6": (12, 17), "udp": (13,), "udp6": (13,)}
+def proc_net_rows(name, text):
+    width = 32 if name.endswith("6") else 8; lines = proc_lines(text, "socket table " + name)
+    if lines[0].split()[:2] != ["sl", "local_address"]:
+        raise ValueError("socket table header differs: " + name)
+    rows = []
+    for line in lines[1:]:
+        f = line.split()
+        if (len(f) not in NET_TOKENS[name] or not _re.fullmatch(r"[0-9]+:", f[0])
+                or not all(_re.fullmatch("[0-9A-F]{%d}:[0-9A-F]{4}" % width, x) for x in f[1:3])
+                or not _re.fullmatch("[0-9A-F]{2}", f[3])):
+            raise ValueError("socket row incomplete: " + name)
+        rows.append(f)
+    return rows
+"""
+exec(STRICT_PROC)
+
+LISTENERS = STRICT_PROC + r'''
 import ipaddress, sys
 bad = []; seen = 0
 for name, family in (("tcp", 4), ("tcp6", 6), ("udp", 4), ("udp6", 6)):
-    for line in open("/proc/net/" + name).read().splitlines()[1:]:
-        f = line.split(); local, state = f[1], f[3]
+    for f in proc_net_rows(name, open("/proc/net/" + name).read()):
+        local, state = f[1], f[3]
         if name.startswith("tcp") and state != "0A": continue
         address_hex = local.split(":")[0]
         raw = bytes.fromhex(address_hex)
@@ -204,18 +274,18 @@ print({"listening_sockets": seen, "non_loopback": bad})
 sys.exit(1 if bad or seen == 0 else 0)
 '''
 
-TERMUI_READ = r'''
+TERMUI_READ = STRICT_PROC + r'''
 import re, subprocess, sys, time
 socket, target = sys.argv[1], sys.argv[2]; header = re.compile(r"\(Shard 1 - observer( - [^)]*)?\)")
 # r2: in native mode every pane command is exec'd through /usr/bin/timeout (terminal.sh), so the pane's
 # current command is "timeout"; the pane process's own argv must name the pinned ./termui on the target.
 def runs_termui(listing):
-    rows = listing.split("\n")
-    if len([r for r in rows if r.strip()]) != 1: return False
-    name, _, pid = rows[0].strip().partition(" ")
+    # One complete pane row and the pane process's complete command line; anything else is no match.
+    if listing.count("\n") != 1 or not listing.endswith("\n"): return False
+    name, _, pid = listing[:-1].partition(" ")
     if name not in ("timeout", "termui") or not pid.isdigit(): return False
-    try: argv = open("/proc/" + pid + "/cmdline", "rb").read().split(b"\0")
-    except OSError: return False
+    try: argv = proc_cmdline(open("/proc/" + pid + "/cmdline", "rb").read())
+    except (OSError, ValueError): return False
     want = [b"./termui", b"--address", target.encode()]
     return any(argv[i:i + 3] == want for i in range(len(argv)))
 for attempt in range(10):
@@ -236,7 +306,7 @@ def mountinfo_path(field):
     return re.sub(r"\\(?:040|011|012|134)", lambda m: chr(int(m[0][1:], 8)), field)
 
 
-CHECKER = r'''
+CHECKER = STRICT_PROC + r'''
 import json, os, re, sys, time
 def mountinfo_path(field):
     """Decode exactly the four Linux proc mountinfo pathname escapes, once."""
@@ -244,8 +314,8 @@ def mountinfo_path(field):
 spec = json.load(open(sys.argv[1])); RELEASE = spec["release"]; problems = []; mine = None
 def mounts():
     rows = {}
-    for line in open("/proc/self/mountinfo"):
-        f = line.split(" "); rows[mountinfo_path(f[4])] = (int(f[0]), f[5].split(","))
+    for f in proc_mounts(open("/proc/self/mountinfo").read()):
+        rows[mountinfo_path(f[4])] = (int(f[0]), f[5].split(","))
     return rows
 def mount_of(path, rows):
     p = path
@@ -267,7 +337,7 @@ for role in spec["roles"]:
     if not ok: problems.append(role["id"] + ": mount conditions of acquireDRWAOriginal not met")
 # wait for the grant as the node does, for the stand-in role
 role = next(r for r in spec["roles"] if r["working_directory"] == sys.argv[sys.argv.index("-working-directory") + 1])
-stat = open("/proc/self/stat").read(); ticks = int(stat[stat.rindex(")") + 1:].split()[19])
+ticks = int(proc_stat(open("/proc/self/stat").read(), os.getpid())[19])
 st = os.stat(role["database"])
 expected = {"backing_path": role["database"], "backing_mount_id": mount_of(role["database"], rows)[0], "chain_id": spec["chain_id"],
             "deployment_identity_sha256": spec["identity_sha256"], "device": st.st_dev, "inode": st.st_ino,
@@ -345,6 +415,173 @@ def gas_expectation(man, root):
             "carrier_expected": False}
 
 
+# OP-10 is a distinct passive observation, not a restart or a composed
+# procedure. These requirements are Runbook OP-10 (L136–140), UQ-07 L542
+# and O267; a static seal cannot establish any of the live observations.
+OP10_OBSERVATIONS = (
+    "Verify backups/history/identity against the accepted trust inputs before any use.",
+    "Use only the supported and qualified restart/import/checkpoint/reassignment path.",
+    "permanent membership, source/shard/nonce/accounting and holder decisions",
+    "live replay/ACK state, restrictions/fences, active/pending release and profile semantics",
+    "pricing/funding, pending effects and terminal commitments",
+    "consistency across the selected node/VM/storage/configuration graph; backup checksum alone is insufficient",
+    "supported fixed-topology reassignment and exact old/current/target authority and CEB generations",
+    "no unapproved shard split/merge or arbitrary supply-origin relocation",
+    "no recycled permanent slots, deleted effects, time-derived ACKs or manufactured empty position roots",
+    "actual continuation and observer accuracy before affected service resumes",
+    "three execution shards plus metachain, seednode, observers, proxy and TermUI visibility with raw evidence",
+    "one loopback launch, no public network, no storage wipe or nonce reset",
+)
+
+
+def op10_selection(man):
+    """Validate the passive-only selection; never infer it from ordinary health."""
+    listed = man.get("sp2_13_procedures")
+    selected = listed == ["op10"]
+    if not selected:
+        if "sp2_13_op10" in man or isinstance(listed, list) and "op10" in listed:
+            raise SystemExit("OP-10 refused: selection must be exclusive")
+        return False
+    if any(key in man for key in ("sp2_13_bounds", "sp2_13_op05_roles", "sp2_13_composed_bounds",
+                                   "ordinary_runtime_sha256", "lifecycle_runtime_sha256", "node_build_selection")):
+        raise SystemExit("OP-10 refused: incompatible runtime or procedure bounds")
+    record = man.get("sp2_13_op10")
+    if (not isinstance(record, dict) or set(record) != {"status", "observations", "receipt_sha256"}
+            or record["status"] != "REQUIRED_AT_LAUNCH" or record["observations"] != list(OP10_OBSERVATIONS)
+            or not isinstance(record["receipt_sha256"], str) or not re.fullmatch("[0-9a-f]{64}", record["receipt_sha256"])):
+        raise SystemExit("OP-10 refused: required observations or receipt binding differ")
+    return True
+
+
+def op10_receipt_members(man, assembly):
+    """Read-only exact member checks, including the monitor imported by the receipt."""
+    if not op10_selection(man):
+        raise SystemExit("OP-10 refused: passive selection absent")
+    assembly = Path(assembly)
+    if any((assembly / name).exists() or (assembly / name).is_symlink()
+           for name in ("ordinary-runtime.sha256", "lifecycle-runtime.sha256")):
+        raise SystemExit("OP-10 refused: other runtime inventory present")
+    root = assembly / "op10-receipt"
+    if root.is_symlink() or (root / "templates").is_symlink():
+        raise SystemExit("OP-10 refused: non-regular receipt directory")
+    for relative, expected in (("reassignment_receipt.py", man["sp2_13_op10"]["receipt_sha256"]),
+                               ("templates/monitor.py", man["monitor_python_sha256"]),
+                               ("../monitor.py", man["monitor_python_sha256"]),
+                               ("../monitor.sh", man["monitor_sha256"])):
+        path = root / relative
+        if path.resolve(strict=True) != path.parent.resolve(strict=True) / path.name or path.is_symlink() or not path.is_file():
+            raise SystemExit("OP-10 refused: non-regular receipt member")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            raise SystemExit("OP-10 refused: receipt member digest differs")
+    return root
+
+
+# Only the retained public observation is checked here. Native health also
+# emits ordinary text, which is not public JSON evidence; retain the actual
+# stdout and feed JSON-looking rows to the existing strict receipt reader.
+# Other OP-10 observations remain explicitly required, never credited here.
+OP10_CHECK = r'''
+import hashlib, json, sys, types
+from pathlib import Path
+root, manifest, digest, health = sys.argv[1:]
+root = Path(root)
+manifest_raw = Path(manifest).read_bytes()
+if hashlib.sha256(manifest_raw).hexdigest() != digest:
+    raise SystemExit("OP-10 refused: manifest digest differs")
+man = json.loads(manifest_raw)
+required_observations = ''' + repr(list(OP10_OBSERVATIONS)) + r'''
+record = man.get("sp2_13_op10")
+if (not isinstance(record, dict) or record.get("status") != "REQUIRED_AT_LAUNCH"
+        or record.get("observations") != required_observations):
+    raise SystemExit("OP-10 refused: required observations differ")
+def load_exact(name, path, expected):
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise SystemExit("OP-10 refused: receipt source digest differs")
+    module = types.ModuleType(name)
+    module.__file__ = str(path)
+    sys.modules[name] = module
+    exec(compile(raw, str(path), "exec"), module.__dict__)
+    return module
+sys.modules["templates"] = types.ModuleType("templates")
+load_exact("templates.monitor", root / "templates/monitor.py", man["monitor_python_sha256"])
+reader = load_exact("reassignment_receipt", root / "reassignment_receipt.py", man["sp2_13_op10"]["receipt_sha256"])
+raw = Path(health).read_bytes()
+rows = b"\n".join(line for line in raw.splitlines() if line.lstrip().startswith(b"{"))
+receipt = reader.verify(manifest_raw, digest, rows)
+print(json.dumps({"scope": "PUBLIC_REASSIGNMENT_RECONCILIATION_ONLY", "receipt": receipt,
+                  "health_stdout_sha256": hashlib.sha256(raw).hexdigest(),
+                  "other_op10_observations": "REQUIRED_AT_LAUNCH",
+                  "required_observations": required_observations}, sort_keys=True))
+'''
+
+
+def op10_step(man, manifest_path, digest, out, python):
+    assembly = Path(manifest_path).resolve(strict=True).parent
+    root = op10_receipt_members(man, assembly)
+    return {"name": "op10", "argv": [python, "-I", "-B", "-c", OP10_CHECK, str(root),
+                                       str(manifest_path), digest, str(out / "health.stdout")],
+            "cwd": str(assembly), "timeout": man["operator_argv"]["health"]["timeout_seconds"]}
+
+
+SP213_PHASES = ("op05", "composed")  # fixed order: the single-role persisted restarts, then the composed fault
+SP213_ENTRY = {"op05": "restart_procedure.py", "composed": "composed_fault.py"}
+SP213_EXIT = "sp213exit"             # after the native shutdown: no package-owned runtime process remains
+
+
+def session_phases(man, mode):
+    """The session or diagnose phases; SP2-13 phases only when the sealed manifest lists them."""
+    phases = ["preflight", "gascheck", "start", "health", "status", "shutdown"]
+    if mode == "diagnose":
+        phases = ["preflight", "gascheck", "start", "health", "status", "listeners", "termui", "sdkread", "platformread", "shutdown"]
+    if op10_selection(man):
+        return phases[:-1] + ["op10"] + phases[-1:]
+    listed = man.get("sp2_13_procedures")
+    if listed is None:
+        return phases
+    if (not isinstance(listed, list) or not listed or len(set(listed)) != len(listed)
+            or any(p not in SP213_PHASES for p in listed)):
+        raise SystemExit("SP2-13 refused: sp2_13_procedures must list distinct entries of " + str(list(SP213_PHASES)))
+    if "ordinary_runtime_sha256" not in man:
+        raise SystemExit("SP2-13 refused: the procedures are sealed only with the ordinary runtime")
+    return phases[:-1] + [p for p in SP213_PHASES if p in listed] + phases[-1:] + [SP213_EXIT]
+
+
+def native_runtime_seconds(path):
+    """scripts/testnet/include/terminal.sh nativeRuntimeLimit: LOCALNET_MAX_SECONDS, one value in 1..600."""
+    values = re.findall(r"export LOCALNET_MAX_SECONDS=([^\s]*)", Path(path).read_text())
+    if len(values) != 1 or not re.fullmatch("[0-9]{1,3}", values[0]) or not 1 <= int(values[0]) <= 600:
+        raise SystemExit("SP2-13 refused: LOCALNET_MAX_SECONDS is not one value in 1..600")
+    return int(values[0])
+
+
+def sp213_step(name, man, manifest_path, digest, out, python):
+    """The sealed entry of this phase (restart_procedure.py for op05 and the exit check, composed_fault.py for the
+    composed fault), checked with role_restart.py and restart_procedure.py against their ordinary-runtime.sha256
+    lines first."""
+    assembly = Path(manifest_path).resolve(strict=True).parent
+    inventory = assembly / "ordinary-runtime.sha256"
+    raw = inventory.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != man["ordinary_runtime_sha256"]:
+        raise SystemExit("SP2-13 refused: ordinary runtime inventory differs from the manifest")
+    # Every line one complete "<sha256>  <name>" record, each name once; anything else refuses.
+    text = raw.decode("utf-8")
+    entries = [re.fullmatch(r"([0-9a-f]{64})  (\S.*)", line) for line in text[:-1].split("\n")] \
+        if text.endswith("\n") else [None]
+    if not all(entries) or len({m[2] for m in entries}) != len(entries):
+        raise SystemExit("SP2-13 refused: ordinary runtime inventory is not complete sha256 records")
+    lines = {m[2]: m[1] for m in entries}
+    entry = SP213_ENTRY.get(name, "restart_procedure.py")
+    for member in dict.fromkeys((entry, "restart_procedure.py", "role_restart.py")):
+        if lines.get(member) != hashlib.sha256((assembly / member).read_bytes()).hexdigest():
+            raise SystemExit("SP2-13 refused: " + member + " is not the sealed copy")
+    limit = native_runtime_seconds(man["operator_env"]["LOCAL_OVERRIDES"])
+    mode = "exit" if name == SP213_EXIT else name
+    return {"name": name, "argv": [python, "-I", "-B", str(assembly / entry), mode, str(assembly),
+                                   digest, str(out / name)], "cwd": str(assembly),
+            "timeout": 30 if name == SP213_EXIT else limit}
+
+
 def operator_window_check(man, now):
     """W1: refuse a session outside the manifest's recorded operator window, before any process starts.
 
@@ -369,8 +606,8 @@ INNER = r'''
 import json, subprocess, sys, time
 plan = json.load(open(sys.argv[1])); results = []; started = False; failed = False
 for step in plan["steps"]:
-    if failed and step["name"] != "shutdown": continue
-    if step["name"] == "shutdown" and not started: continue
+    if failed and step["name"] not in ("shutdown", "sp213exit"): continue
+    if step["name"] in ("shutdown", "sp213exit") and not started: continue
     if step["name"] == "start": started = True
     o = open(plan["out"] + "/" + step["name"] + ".stdout", "wb"); e = open(plan["out"] + "/" + step["name"] + ".stderr", "wb")
     began = time.time()
@@ -378,6 +615,8 @@ for step in plan["steps"]:
         rc = subprocess.run(step["argv"], cwd=step["cwd"], stdout=o, stderr=e, stdin=subprocess.DEVNULL, timeout=step["timeout"]).returncode
     except subprocess.TimeoutExpired:
         rc = "timeout"
+    except OSError as error:
+        rc = "unavailable: " + type(error).__name__
     results.append({"name": step["name"], "argv": step["argv"], "cwd": step["cwd"], "exit": rc,
                     "began_unix": began, "ended_unix": time.time()})
     failed = failed or rc != 0
@@ -394,13 +633,14 @@ sys.exit(1 if failed else 0)
 
 
 def descends(pid, ancestor):
+    """True only when each parent link up to the ancestor is read from a complete stat record; anything unreadable
+    or incomplete is False (no grant is issued on it)."""
     for _ in range(64):
         if pid == ancestor: return True
         try:
-            stat = Path(f"/proc/{pid}/stat").read_text()
-        except OSError:
+            pid = int(proc_stat(Path(f"/proc/{pid}/stat").read_text(), pid)[1])
+        except (OSError, ValueError):
             return False
-        pid = int(stat[stat.rindex(")") + 1:].split()[1])
         if pid <= 1: return False
     return False
 
@@ -410,12 +650,11 @@ def publisher(stop, bwrap_pid, roles, facts, adm, staging, log, selftest):
     by_wd = {r["working_directory"]: r for r in roles}; issued = {}; uid, gid = os.geteuid(), os.getegid()
     image = os.stat(facts["python" if selftest else "node_binary"])
     def inner(proc, kind, outer):
-        for line in (proc / kind).read_text().splitlines():
-            inside, start, count = map(int, line.split())
+        for inside, start, count in proc_id_map((proc / kind).read_text()):
             if start <= outer < start + count: return inside + outer - start
         raise ValueError("unmapped id")
     def mount_id(proc, path):
-        hits = [int(l.split(" ")[0]) for l in (proc / "mountinfo").read_text().splitlines() if mountinfo_path(l.split(" ")[4]) == path]
+        hits = [int(f[0]) for f in proc_mounts((proc / "mountinfo").read_text()) if mountinfo_path(f[4]) == path]
         if len(hits) != 1: raise ValueError("expected exactly one mount at " + path)
         return hits[0]
     while not stop.is_set():
@@ -428,12 +667,12 @@ def publisher(stop, bwrap_pid, roles, facts, adm, staging, log, selftest):
                 continue                                  # not ours to read, or already gone
             try:
                 if (exe.st_dev, exe.st_ino) != (image.st_dev, image.st_ino): continue
-                argv = [os.fsdecode(a) for a in (proc / "cmdline").read_bytes().split(b"\0")[:-1]]
+                argv = [os.fsdecode(a) for a in proc_cmdline((proc / "cmdline").read_bytes())]
                 if "-working-directory" not in argv or (SELFTEST in argv) != selftest: continue
                 role = by_wd.get(argv[argv.index("-working-directory") + 1])
                 if role is None or role["id"] in issued or not descends(pid, bwrap_pid): continue
-                stat = (proc / "stat").read_text(); ticks = int(stat[stat.rindex(")") + 1:].split()[19])
-                status = dict(l.split(":\t", 1) for l in (proc / "status").read_text().splitlines() if ":\t" in l)
+                ticks = int(proc_stat((proc / "stat").read_text(), pid)[19])
+                status = proc_status((proc / "status").read_text())
                 store = os.stat(role["view_database"])
                 grant = {"backing_path": role["database"], "backing_mount_id": mount_id(proc, role["database"]),
                          "chain_id": facts["chain_id"], "deployment_identity_sha256": facts["identity_sha256"],
@@ -446,8 +685,7 @@ def publisher(stop, bwrap_pid, roles, facts, adm, staging, log, selftest):
                          "startup_record_sha256": facts["startup_record_sha256"]}
                 raw = (json.dumps(grant, indent=2) + "\n").encode()
                 if len(raw) > facts["max_bytes"]: raise ValueError("grant exceeds OriginalReleaseMaxBytes")
-                after = (proc / "stat").read_text()
-                if int(after[after.rindex(")") + 1:].split()[19]) != ticks: continue      # pid reused meanwhile
+                if int(proc_stat((proc / "stat").read_text(), pid)[19]) != ticks: continue  # pid reused meanwhile
                 tmp = staging / (role["id"] + ".json")
                 with tmp.open("xb") as f:
                     f.write(raw); f.flush(); os.fsync(f.fileno())
@@ -475,7 +713,10 @@ def private_lifecycle_source(man, manifest_path, digest, mode):
     if sha(runtime) != man["lifecycle_runtime_sha256"]:
         raise ValueError("private lifecycle runtime identity differs")
     members = {}
-    for line in runtime.read_text().splitlines():
+    text = runtime.read_text()
+    if not text.endswith("\n"):
+        raise ValueError("private lifecycle runtime entry is invalid")
+    for line in text[:-1].split("\n"):
         match = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
         if not match:
             raise ValueError("private lifecycle runtime entry is invalid")
@@ -517,8 +758,7 @@ def private_lifecycle_publisher(stop, bwrap_pid, source, facts, admission, stagi
     python = os.stat(facts["python"])
     uid, gid = os.geteuid(), os.getegid()
     def mapped(proc, kind, outer):
-        for line in (proc / kind).read_text().splitlines():
-            local, start, count = map(int, line.split())
+        for local, start, count in proc_id_map((proc / kind).read_text()):
             if start <= outer < start + count:
                 return local + outer - start
         raise ValueError("unmapped private lifecycle caller")
@@ -531,23 +771,22 @@ def private_lifecycle_publisher(stop, bwrap_pid, source, facts, admission, stagi
                 exe = os.stat(proc / "exe")
                 if (exe.st_dev, exe.st_ino) != (image.st_dev, image.st_ino):
                     continue
-                argv = [os.fsdecode(a) for a in (proc / "cmdline").read_bytes().split(b"\0")[:-1]]
+                argv = [os.fsdecode(a) for a in proc_cmdline((proc / "cmdline").read_bytes())]
                 if argv != [source["node"], source["script"]] or not descends(int(name), bwrap_pid):
                     continue
-                stat = (proc / "stat").read_text()
-                fields = stat[stat.rindex(")") + 1:].split()
+                fields = proc_stat((proc / "stat").read_text(), int(name))
                 parent = Path("/proc") / fields[1]
                 parent_exe = os.stat(parent / "exe")
                 if (parent_exe.st_dev, parent_exe.st_ino) != (python.st_dev, python.st_ino):
                     continue
-                parent_argv = [os.fsdecode(a) for a in (parent / "cmdline").read_bytes().split(b"\0")[:-1]]
+                parent_argv = [os.fsdecode(a) for a in proc_cmdline((parent / "cmdline").read_bytes())]
                 if parent_argv != ["/usr/bin/python3", "-I", "-B", source["supervisor"]]:
                     continue
                 if hashlib.sha256(Path(source["script"]).read_bytes()).hexdigest() != source["command_sha256"]:
                     continue
-                status = dict(l.split(":\t", 1) for l in (proc / "status").read_text().splitlines() if ":\t" in l)
-                mounts = [int(l.split(" ")[0]) for l in (proc / "mountinfo").read_text().splitlines()
-                          if mountinfo_path(l.split(" ")[4]) == RELEASE]
+                status = proc_status((proc / "status").read_text())
+                mounts = [int(f[0]) for f in proc_mounts((proc / "mountinfo").read_text())
+                          if mountinfo_path(f[4]) == RELEASE]
                 if len(mounts) != 1:
                     continue
                 ticks = int(fields[19])
@@ -562,8 +801,7 @@ def private_lifecycle_publisher(stop, bwrap_pid, source, facts, admission, stagi
                 raw = (json.dumps(grant, indent=2) + "\n").encode()
                 if len(raw) > facts["max_bytes"]:
                     continue
-                after = (proc / "stat").read_text()
-                if int(after[after.rindex(")") + 1:].split()[19]) != ticks:
+                if int(proc_stat((proc / "stat").read_text(), int(name))[19]) != ticks:
                     continue
                 tmp = staging / "registration-admin-ack-only.json"
                 with tmp.open("xb") as out:
@@ -763,9 +1001,7 @@ def main():
             raise SystemExit("session requires --owner-sealed <package sha256> equal to the manifest identity")
         window_record = operator_window_check(man, time.time())
         p9_record = None
-        phases = ["preflight", "gascheck", "start", "health", "status", "shutdown"]
-        if mode == "diagnose":
-            phases = ["preflight", "gascheck", "start", "health", "status", "listeners", "termui", "sdkread", "platformread", "shutdown"]
+        phases = session_phases(man, mode)
     elif mode == "preflight" and not rest:
         window_record = None; p9_record = None
         phases = ["preflight", "gascheck"]
@@ -871,6 +1107,10 @@ exit $rc
             steps.append({"name": name, "argv": [facts["python"], "-I", "-B", str(work / "checker.py"), str(work / "checker.json"),
                                                   SELFTEST, "-working-directory", roles[0]["working_directory"]],
                           "cwd": str(root), "timeout": 30})
+        elif name == "op10":
+            steps.append(op10_step(man, manifest_path, digest, out, facts["python"]))
+        elif name in SP213_PHASES or name == SP213_EXIT:
+            steps.append(sp213_step(name, man, manifest_path, digest, out, facts["python"]))
         else:
             steps.append({"name": name, "argv": op[name]["argv"], "cwd": op[name]["cwd"], "timeout": op[name]["timeout_seconds"]})
     (work / "plan.json").write_text(json.dumps({"steps": steps, "out": str(out), "operator_window":

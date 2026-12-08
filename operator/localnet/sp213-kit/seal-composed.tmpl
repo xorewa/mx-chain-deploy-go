@@ -1,0 +1,129 @@
+"""Static checks of build/ASSEMBLY and, only if all pass with the window >= SEAL_GAP s ahead and not before the earliest
+allowed open, the attempt-ATTEMPT SEALED.txt. Usage: seal.py SCRATCH DEPLOY_COMMIT LO_MIN LO_MIN_BASIS F1_MODE"""
+import datetime, hashlib, importlib.util, json, os, subprocess, sys, time
+from pathlib import Path
+
+root = Path.cwd()                                    # programme root
+assembly = root / 'build/ASSEMBLY'
+deploy = root / 'build/claude-sp213-composed-20261207'
+pkgdir = deploy / 'operator/localnet/package'
+ev = root / 'evidence/f_lanes/f1-sp213-localnet-20261207/attempt-ATTEMPT'
+scratch = Path(sys.argv[1])
+sys.path.insert(0, str(scratch)); import kitlib                    # noqa: E402 (Pre10 F34-06, F35-05)
+DEPLOY_COMMIT, NODE_COMMIT = sys.argv[2], '286d0e6590962f1210da38fd6c3e71a074c381a9'
+LO_MIN, LO_MIN_BASIS, F1_MODE = int(sys.argv[3]), sys.argv[4], sys.argv[5]
+SEAL_GAP = 600                                       # as attempts 20-30 (coordinator 8 Dec 08:4x: the 15 min rule is the separation from attempt 29 and every F1 D16 window)
+COMPOSED_BOUNDS = {'submit_seconds': 20, 'window_seconds': 20, 'canonical_seconds': 120, 'fund_seconds': 40}
+BOUNDS = {'stop_seconds': 14, 'ready_seconds': 24, 'reload_seconds': 2, 'agreement_seconds': 6, 'spare_seconds': 60}
+lines, failures = [], []
+
+def note(cmd, ok, detail=''):
+    lines.append(cmd)
+    if detail:
+        lines.append(detail)
+    lines.append('exit=%d' % (0 if ok else 1))
+    if not ok:
+        failures.append(cmd)
+
+def sha(p):
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+exit_text = (scratch / 'assemble.exit').read_text()
+note('assemble.sh exit', kitlib.exit_zero(exit_text), exit_text.strip())   # the complete record '0\n' only (F35-05)
+if kitlib.exit_zero(exit_text):
+    r = subprocess.run(['sha256sum', '--check', '--status', 'ordinary-runtime.sha256'], cwd=assembly)
+    note('(cd build/ASSEMBLY && sha256sum --check --status ordinary-runtime.sha256)', r.returncode == 0)
+    r = subprocess.run([sys.executable, '-I', '-B', str(assembly / 'ordinary-runtime-inventory.py'), 'verify',
+                        str(assembly)], capture_output=True)
+    note('python3 -I -B build/ASSEMBLY/ordinary-runtime-inventory.py verify build/ASSEMBLY', r.returncode == 0)
+    m = json.loads((assembly / 'manifest.json').read_text())
+    manifest_sha = sha(assembly / 'manifest.json')
+    note('manifest sp2_13_procedures == ["composed"]', m.get('sp2_13_procedures') == ['composed'],
+         json.dumps(m.get('sp2_13_procedures')))
+    note('manifest has no sp2_13_op05_roles', 'sp2_13_op05_roles' not in m)
+    note('manifest sp2_13_composed_bounds', m.get('sp2_13_composed_bounds') == COMPOSED_BOUNDS,
+         json.dumps(m.get('sp2_13_composed_bounds'), sort_keys=True))
+    note('manifest sp2_13_bounds', m.get('sp2_13_bounds') == BOUNDS, json.dumps(m.get('sp2_13_bounds'), sort_keys=True))
+    note('manifest ordinary_runtime_sha256 == sha256(ordinary-runtime.sha256)',
+         m.get('ordinary_runtime_sha256') == sha(assembly / 'ordinary-runtime.sha256'))
+    inv = (assembly / 'ordinary-runtime.sha256').read_text()
+    for name in ('ordinary-composed.mjs', 'ordinary-composed-core.mjs'):
+        want = sha(pkgdir / 'lifecycle' / name)
+        note('ordinary-runtime.sha256 lists the runner entry %s at the commit bytes' % name,
+             any(l == '%s  ordinary-runner-source/packages/multiversx-execution-driver/%s' % (want, name)
+                 for l in inv.splitlines()))
+    for name in ('restart_procedure.py', 'role_restart.py', 'composed_fault.py'):
+        want = sha(pkgdir / 'lifecycle' / name)
+        note('ordinary-runtime.sha256 lists %s at the commit bytes' % name, ('%s  %s' % (want, name)) in inv.splitlines() or
+             any(l.startswith(want + '  ') and l.endswith('/' + name) for l in inv.splitlines()))
+    note('manifest monitor_python_sha256 == sha256(templates/monitor.py at the commit)',
+         m.get('monitor_python_sha256') == sha(assembly / 'monitor.py') == sha(pkgdir / 'templates/monitor.py'))
+    release = json.loads((assembly / 'package/node/config/release.json').read_text())['native_source']
+    note('release deploy commit', release['deploy']['commit'] == DEPLOY_COMMIT, release['deploy']['commit'])
+    note('release node commit', release['node']['commit'] == NODE_COMMIT, release['node']['commit'])
+    note('ordinary (non-D16) build', 'node_build_selection' not in m and 'lifecycle_runtime_sha256' not in m)
+    spec = importlib.util.spec_from_file_location('sw', pkgdir / 'staged-window.py')
+    sw = importlib.util.module_from_spec(spec); sys.path.insert(0, str(pkgdir)); spec.loader.exec_module(sw)
+    record = sw.seal_record(assembly)
+    sealed = sw.reviewed_stage(assembly, record)
+    note('staged-window seal_record and reviewed_stage', record['manifest_sha256'] == manifest_sha,
+         'sealed_unix=%.3f' % sealed)
+    spec = importlib.util.spec_from_file_location('lv', deploy / 'operator/localnet/launch_startup_view.py')
+    lv = importlib.util.module_from_spec(spec); spec.loader.exec_module(lv)
+    phases = lv.session_phases(m, 'session')
+    note('launcher session phases', phases[-3:] == ['composed', 'shutdown', 'sp213exit'] and 'op05' not in phases,
+         ' '.join(phases))
+    dry = ev / 'DRY_PREFLIGHT.txt'
+    dry_text = dry.read_text() if dry.is_file() else ''
+    try:                            # a complete record only (kitlib.dry_status); an incomplete one is never a status
+        status = kitlib.dry_status(dry_text)[2]
+    except ValueError as error:
+        status = {'record': 'incomplete: %s' % error}
+    note('real-package tests on this assembly (scratch real-tests-ASSEMBLY.full): exit 0, OK, none skipped',
+         kitlib.real_tests_ok((scratch / 'real-tests-ASSEMBLY.exit').read_text()
+                              if (scratch / 'real-tests-ASSEMBLY.exit').is_file() else '',
+                              (scratch / 'real-tests-ASSEMBLY.full').read_text()
+                              if (scratch / 'real-tests-ASSEMBLY.full').is_file() else ''))
+    want = {**{p: 'PASS' for p in ('P01', 'P02', 'P03', 'P04', 'P05', 'P08', 'P09', 'P11', 'P12', 'P14', 'P15',
+                                   'P16')},
+            **{p: 'LIVE' for p in ('P06', 'P07', 'P10')}}
+    note('composed dry preflight on this assembly (attempt-ATTEMPT/DRY_PREFLIGHT.txt): P01-P05, P08, P09, P11, P12, '
+         'P14, P15, P16 PASS; P06, P07, P10 LIVE (attempt-ATTEMPT/LIVE_PRECONDITIONS.txt)',
+         dry_text.startswith('assembly=ASSEMBLY manifest_sha256=%s\n' % manifest_sha) and status == want,
+         json.dumps(status, sort_keys=True))
+    r = subprocess.run(['git', '-C', str(deploy), 'show', '-s', '--format=%H %T %G?', 'HEAD'], capture_output=True,
+                       text=True)
+    note('git show -s --format=%H %T %G? HEAD: exit 0, HEAD the deploy commit, signature G (kitlib.git_identity_ok)',
+         kitlib.git_identity_ok(r.returncode, r.stdout, DEPLOY_COMMIT), r.stdout.strip())
+    lines.append('%s  build/ASSEMBLY/manifest.json' % manifest_sha)
+    genesis = m['clock']['genesis_start']
+    lo, hi = m['clock']['operator_window']
+    now = time.time()
+    note('window opens >= %d s after sealing' % SEAL_GAP, lo - now >= SEAL_GAP, 'window_open - now = %.1f s' % (lo - now))
+    note('window opens no earlier than %d (%s)' % (LO_MIN, LO_MIN_BASIS), lo >= LO_MIN,
+         'window_open - earliest = %d s' % (lo - LO_MIN))
+    r = subprocess.run([sys.executable, '-I', '-B', str(scratch / 'f1window.py'), str(root), str(lo), str(hi),
+                        F1_MODE], capture_output=True, text=True)
+    note('F1 SP2-10 D16 windows, every attempt-*/SEALED.txt (coordinator 7 Dec): ' +
+         ('ours opens >= 15 min after each ends' if F1_MODE == 'after' else 'no overlap, 15 min gap on either side'),
+         r.returncode == 0, r.stdout.strip())
+(scratch / 'static-check.tail').write_text('\n'.join(lines) + '\n')
+print('\n'.join(lines))
+if failures:
+    print('NOT SEALED:', failures)
+    sys.exit(1)
+ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+fmt = lambda t: datetime.datetime.fromtimestamp(t, ist).isoformat()  # noqa: E731
+ev.mkdir(mode=0o700, exist_ok=True)
+for name in ('assemble.command', 'assemble.exit', 'runner-tests.tail', 'static-check.tail', 'LIVE_PRECONDITIONS.txt'):
+    (ev / name).write_bytes((scratch / name).read_bytes())
+sealed_text = ('manifest_sha256=%s\nnative_identity=%s\npackage_path=build/ASSEMBLY\ngenesis_start=%d (%s IST)\n'
+               'operator_window=%s — %s IST\n' % (manifest_sha, m['native_package_identity']['sha256'], genesis,
+                                                  fmt(genesis), fmt(lo), fmt(hi)))
+with open(ev / 'SEALED.txt', 'x') as f:
+    f.write(sealed_text)
+names = ['SEALED.txt', 'assemble.command', 'assemble.exit', 'runner-tests.tail', 'static-check.tail', 'DRY_PREFLIGHT.txt',
+         'LIVE_PRECONDITIONS.txt', 'assemblies.tsv']
+(ev / 'SHA256SUMS').write_text(''.join('%s  %s\n' % (sha(ev / n), n) for n in names))
+print('SEALED at %s' % fmt(time.time()))
+print(sealed_text)

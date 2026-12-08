@@ -3,7 +3,9 @@
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
+import stat
 import sys
 import time
 
@@ -50,11 +52,18 @@ def seal_record(assembly):
     if not isinstance(members, dict) or manifest['member_count'] != len(members):
         raise ValueError('invalid sealed inventory')
     actual = {}
-    for path in package.rglob('*'):
-        if path.is_symlink() or not (path.is_dir() or path.is_file()):
-            raise ValueError('non-regular package member')
-        if path.is_file():
-            actual[str(path.relative_to(package))] = {'sha256': digest(path), 'bytes': path.stat().st_size}
+    # Every entry, by its own lstat, under a walk that raises on any directory it cannot list (pathlib's rglob passes
+    # over one silently, so its entries would be neither members nor extras).
+    def refuse(error):
+        raise error
+    for parent, dirs, files in os.walk(package, onerror=refuse):
+        for name in dirs + files:
+            path = Path(parent, name)
+            mode = os.lstat(path).st_mode
+            if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                raise ValueError('non-regular package member')
+            if stat.S_ISREG(mode):
+                actual[str(path.relative_to(package))] = {'sha256': digest(path), 'bytes': path.stat().st_size}
     if actual != members:
         raise ValueError('sealed package inventory or member changed')
     readback_native_vm(package, manifest)
@@ -71,8 +80,20 @@ def seal_record(assembly):
     for name, field in (('monitor.sh', 'monitor_sha256'), ('monitor.py', 'monitor_python_sha256')):
         if digest(assembly / name) != manifest[field]:
             raise ValueError('sealed monitor differs')
+    from launch_startup_view import op10_selection, op10_receipt_members
+    if op10_selection(manifest):
+        op10_receipt_members(manifest, assembly)
     if 'lifecycle_runtime_sha256' in manifest and digest(assembly / 'lifecycle-runtime.sha256') != manifest['lifecycle_runtime_sha256']:
         raise ValueError('sealed lifecycle inventory differs')
+    if 'ordinary_runtime_sha256' in manifest:
+        if 'lifecycle_runtime_sha256' in manifest or 'node_build_selection' in manifest:
+            raise ValueError('ordinary runner scope differs')
+        if digest(assembly / 'ordinary-runtime.sha256') != manifest['ordinary_runtime_sha256']:
+            raise ValueError('sealed ordinary runtime inventory differs')
+        subprocess.run(['sha256sum', '--check', '--status', 'ordinary-runtime.sha256'],
+                       cwd=assembly, check=True)
+        subprocess.run([sys.executable, '-I', '-B', str(assembly/'ordinary-runtime-inventory.py'),
+                        'verify', str(assembly)], check=True)
     public_receipts = public_receipt_bindings(assembly, manifest, manifest_digest)
     # The same static selection used by the actual monitor, not a runtime
     # observation. No TermUI or tmux command is invoked.

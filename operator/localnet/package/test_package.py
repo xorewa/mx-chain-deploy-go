@@ -101,8 +101,26 @@ Round = 440
         self.assertIn('SEEDNODE_IP=127.0.0.1',text)
         self.assertIn(str(self.pkg),text)
         m=load('ports','ports-clear.py')
-        self.assertEqual(m.occupied_ports('tcp LISTEN 0 12 127.0.0.1:7950 0.0.0.0:*'),{7950})
-        self.assertEqual(m.occupied_ports('tcp LISTEN 0 12 127.0.0.1:1234 0.0.0.0:*'),set())
+        self.assertEqual(m.occupied_ports('tcp LISTEN 0 12 127.0.0.1:7950 0.0.0.0:*\n'),{7950})
+        self.assertEqual(m.occupied_ports('tcp LISTEN 0 12 127.0.0.1:1234 0.0.0.0:*\n'),set())
+        self.assertEqual(m.occupied_ports(''),set())
+        self.assertEqual(m.occupied_ports('udp UNCONN 0 0 [::1]:9999 [::]:*\ntcp LISTEN 0 4096 *:21100 *:* users:(("x",pid=1,fd=3))\n'),
+                         {9999,21100})
+        # F34-03: an incomplete listing or row refuses; it is never a shorter listing.
+        for name,text in (('no final newline','tcp LISTEN 0 12 127.0.0.1:7950 0.0.0.0:*'),
+                          ('row cut short','tcp LISTEN 0 12 127.0.0.1:79\n'),('port cut','tcp LISTEN 0 12 127.0.0.1: 0.0.0.0:*\n'),
+                          ('port not decimal','tcp LISTEN 0 12 127.0.0.1:79x0 0.0.0.0:*\n'),
+                          ('another netid','raw UNCONN 0 0 127.0.0.1:7950 0.0.0.0:*\n'),('blank row','\n'),
+                          ('too many fields','tcp LISTEN 0 12 127.0.0.1:7950 0.0.0.0:* a b\n')):
+            with self.subTest(name),self.assertRaises(ValueError):
+                m.occupied_ports(text)
+        # The command refuses an incomplete or failed listing; it is never "no port busy".
+        from unittest.mock import patch
+        for name,effect in (('incomplete',lambda *a,**k:'tcp LISTEN 0 12 127.0.0.1:1234 0.0.0.0:*'),
+                            ('failed',subprocess.CalledProcessError(1,['ss'])),('unavailable',FileNotFoundError('ss'))):
+            with self.subTest(main=name),patch.object(m.subprocess,'check_output',side_effect=effect), \
+                    patch.object(m.sys,'argv',['ports-clear.py']),self.assertRaisesRegex(SystemExit,'^Listener listing unreadable'):
+                m.main()
 
     def test_native_package_layout(self):
         from package_layout import MAX_SOCKET_PATH_BYTES, NATIVE_TMUX_SESSIONS, package_tmux_socket
@@ -254,9 +272,101 @@ Round = 440
         with patch.object(m,'selected_visibility',side_effect=RuntimeError('static selection unavailable')):
             with self.assertRaisesRegex(ValueError,'static selection unavailable'):
                 m.seal_record(self.root)
+        # Pre10 F35-04: a package directory that cannot be listed is never passed over (its entries would be
+        # neither members nor extras), and a link anywhere in the package is refused.
+        hidden=self.pkg/'node/hidden'; hidden.mkdir(); (hidden/'extra').write_text('x'); hidden.chmod(0)
+        try:
+            with self.assertRaises(PermissionError): m.seal_record(self.root)
+        finally:
+            hidden.chmod(0o700)
+        (hidden/'extra').unlink(); hidden.rmdir()
+        for link in (self.pkg/'node/link', self.pkg/'node/dirlink'):
+            link.symlink_to(self.pkg/'node/node' if link.name=='link' else self.pkg/'node')
+            with self.assertRaisesRegex(ValueError,'non-regular package member'): m.seal_record(self.root)
+            link.unlink()
+        self.assertEqual(m.seal_record(self.root),{k:v for k,v in record.items() if k!='sealed_unix'})
         (self.root/'monitor.sh').write_text('changed fixture monitor')
         with self.assertRaisesRegex(ValueError,'sealed monitor differs'): m.complete(self.root)
         self.assertFalse((self.root/m.COMPLETE).exists())
+
+    def test_sp2_13_procedure_selection_is_sealed_only_with_the_ordinary_runtime(self):
+        for selection,part in (('op05','1'),('op05','2'),('composed','')):
+            with self.subTest(selection=selection,part=part), tempfile.TemporaryDirectory() as tmp:
+                self.root=Path(tmp); self.pkg=self.root/'package'; self.cfg=self.pkg/'node/config'
+                self.cfg.mkdir(parents=True)
+                self.sp2_13_selection(selection,part)
+
+    def sp2_13_selection(self,chosen,part):
+        from test_native_vm_artifacts import fixture_artifacts
+        fixture_artifacts(self.root/'fixture-modules',self.pkg/'native-vm')
+        self.config_fixture()
+        from test_public_receipts import populate_fixture_members
+        populate_fixture_members(self.pkg)
+        (self.cfg/'initial-programme.bin').write_bytes(b'isolated test fixture')
+        (self.cfg/'deployment-identity.bin').write_bytes(b'isolated test fixture')
+        for p in ('node/node','node/termui','seednode/seednode','proxy/proxy','filegen/filegen'):
+            f=self.pkg/p; f.parent.mkdir(exist_ok=True); f.write_bytes(b'isolated test fixture')
+        src=self.root/'sources.json'; src.write_text(json.dumps({x:{'commit':'a'*40,'tree':'b'*40} for x in ('node','deploy','proxy','material')}))
+        for f in ('monitor.py','monitor.sh'):
+            (self.root/f).write_text('isolated test fixture')
+        (self.cfg/'nodesSetup.json').write_text(json.dumps({'startTime':1500000001}))
+        r=run('make-profile.py',self.pkg,src); self.assertEqual(r.returncode,0,r.stderr)
+        validator=(self.cfg/'config_validator.toml').read_bytes()
+        def seal(selection,op05_part=part):
+            env=dict(os.environ,DRWA_SP2_13_PROCEDURES=selection,DRWA_SP2_13_OP05_PART=op05_part)
+            return subprocess.run([sys.executable,str(HERE/'seal-package.py'),str(self.root),str(self.root)],
+                                  capture_output=True,text=True,env=env)
+        def manifest():
+            return json.loads((self.root/'manifest.json').read_text())
+        # Without the ordinary runtime a selection refuses before any role
+        # setting is sealed.
+        for selection in ('op05','composed'):
+            r=seal(selection,'' if selection=='composed' else '1'); self.assertNotEqual(r.returncode,0)
+            self.assertIn('sealed only with the ordinary runtime',r.stderr)
+            self.assertEqual((self.cfg/'config_validator.toml').read_bytes(),validator)
+            self.assertFalse((self.root/'manifest.json').exists())
+        for selection in ('OP05','op05,op10','op06',' op05','op11','op10\n','composed,op05','Composed','composed '):
+            r=seal(selection); self.assertNotEqual(r.returncode,0)
+            self.assertIn('unknown SP2-13 procedure selection',r.stderr)
+            self.assertEqual((self.cfg/'config_validator.toml').read_bytes(),validator)
+        (self.root/'ordinary-runtime.sha256').write_text('isolated test fixture\n')
+        # The OP-05 part is required with op05 and only with it.
+        refused=((chosen,''),(chosen,'3'),(chosen,' 1'),(chosen,'12'),('',part)) if chosen=='op05' else \
+            ((chosen,'1'),(chosen,'2'),(chosen,'3'),(chosen,' '))
+        for selection,op05_part in refused:
+            r=seal(selection,op05_part); self.assertNotEqual(r.returncode,0)
+            self.assertIn('unknown SP2-13 OP-05 part selection',r.stderr)
+            self.assertFalse((self.root/'manifest.json').exists())
+        r=seal(chosen); self.assertEqual(r.returncode,0,r.stderr)
+        sealed=manifest()
+        self.assertEqual(sealed['sp2_13_procedures'],[chosen])
+        # The procedure bounds are sealed with the selection and read back by the procedures unchanged.
+        rr=load('role_restart_seal_check','lifecycle/role_restart.py')
+        self.assertEqual(rr.restart_bounds(sealed),{'stop_seconds':14,'ready_seconds':24,'reload_seconds':2,
+                                                     'agreement_seconds':6,'spare_seconds':60})
+        if chosen=='op05':
+            self.assertEqual(rr.op05_roles(sealed),[(rr.META if s=='metachain' else s,k) for s,k in SP2_13_OP05_PARTS[part]])
+            self.assertLessEqual(len(sealed['sp2_13_op05_roles'])*sum(v for k,v in sealed['sp2_13_bounds'].items()
+                                                                    if k!='spare_seconds'),600-60-202)
+            self.assertNotIn('sp2_13_composed_bounds',sealed)
+        else:
+            self.assertNotIn('sp2_13_op05_roles',sealed)
+            with self.assertRaises(rr.RestartRefused): rr.op05_roles(sealed)
+            cf=load('composed_fault_seal_check','lifecycle/composed_fault.py')
+            extra=cf.composed_bounds(sealed)
+            self.assertEqual(extra,{'submit_seconds':20,'window_seconds':20,'canonical_seconds':120,'fund_seconds':40})
+            # The worst case from the funding on fits the cap at the elapsed time OP-05 began at (about 202 s),
+            # less the replacement stop reserve (stop_seconds + 2).
+            role=sum(v for k,v in sealed['sp2_13_bounds'].items() if k!='spare_seconds')
+            worst=extra['fund_seconds']+extra['submit_seconds']+extra['window_seconds']+2*role+\
+                extra['canonical_seconds']+sealed['sp2_13_bounds']['agreement_seconds']
+            self.assertLessEqual(worst,600-60-202-(sealed['sp2_13_bounds']['stop_seconds']+2))
+        self.assertEqual(sealed['ordinary_runtime_sha256'],
+                         hashlib.sha256((self.root/'ordinary-runtime.sha256').read_bytes()).hexdigest())
+        # The launcher accepts exactly this listing and inserts it before shutdown.
+        spec=importlib.util.spec_from_file_location('launch_startup_view',HERE.parent/'launch_startup_view.py')
+        view=importlib.util.module_from_spec(spec); spec.loader.exec_module(view)
+        self.assertEqual(view.session_phases(sealed,'session')[-3:],[chosen,'shutdown','sp213exit'])
 
     def test_monitor_checks_every_shard_and_validator(self):
         m=load('monitor','templates/monitor.py')
@@ -268,6 +378,171 @@ Round = 440
         m.get=fake
         self.assertEqual(set(m.snapshot()),{'0','1','2','4294967295'})
         self.assertEqual(set(seen),set(range(9500,9508))|set(range(10000,10004)))
+
+    def test_passive_reassignment_binds_same_public_validator_across_epochs(self):
+        m=load('monitor_reassignment','templates/monitor.py')
+        def metrics(epoch,shard,round_,key='a'*192,**extra):
+            return {'erd_node_type':'validator','erd_public_key_block_sign':key,
+                    'erd_epoch_number':epoch,'erd_shard_id':shard,'erd_current_round':round_,
+                    'erd_nonce':5,'erd_highest_final_nonce':4,'erd_is_syncing':0,**extra}
+        # Synthetic ordinary public metrics, not an observed validator shuffle.
+        before=m.validator_placement('validator0',metrics(0,0,15))
+        after=m.validator_placement('validator0',metrics(1,1,16))
+        self.assertEqual(m.observed_reassignments([before],[after]),
+                         [{'role':'validator0','before':before,'after':after}])
+        self.assertNotIn('a'*192,json.dumps(before))
+        for row in (
+                m.validator_placement('validator0',metrics(1,0,16)),
+                m.validator_placement('validator0',metrics(0,1,16)),
+                m.validator_placement('validator0',metrics(1,1,16,key='b'*192)),
+                m.validator_placement('validator0',metrics(1,1,16)|{'erd_is_syncing':1}),
+                m.validator_placement('validator0',metrics(1,1,16)|{'erd_epoch_number':None})):
+            self.assertEqual(m.observed_reassignments([before],[row]),[])
+        self.assertFalse(m.validator_placement('validator0',{})['available'])
+        self.assertFalse(m.validator_placement('validator0',None)['available'])
+        self.assertFalse(m.validator_placement('validator0',metrics(1,1,16)|{'erd_is_syncing':False})['available'])
+        self.assertEqual(m.observed_reassignments([before,before],[after]),[])
+        self.assertEqual(m.observed_reassignments([before],[after,after]),[])
+        self.assertEqual(m.observed_reassignments([before],[after,dict(after,role='validator1')]),[])
+        self.assertEqual(m.observed_reassignments([before,dict(before,role='validator1')],[after]),[])
+        # Actual snapshot consumer on a detached synthetic transport.
+        epoch=0
+        def fake(port,path):
+            if port>=10000:
+                row=metrics(epoch,(0,1,2,4294967295)[port-10000],15+epoch)
+            else:
+                i=port-9500
+                row=metrics(epoch,1 if i==0 and epoch else i%3,15+epoch,key=format(i+1,'x')*192)
+            return {'data':{'metrics':row}}
+        m.get=fake
+        first=[]; first_heights=m.snapshot(first)
+        epoch=1
+        second=[]; second_heights=m.snapshot(second)
+        self.assertEqual(set(first_heights),set(second_heights))
+        self.assertEqual(len(first),8)
+        self.assertEqual([row['role'] for row in m.observed_reassignments(first,second)],['validator0'])
+
+    def test_post_reassignment_continuation_and_observer_reconciliation(self):
+        # Pre10 attempt-14 finding 2 (Runbook OP-10): a detected change is reconciled, never just reported.
+        m=load('monitor_reconciliation','templates/monitor.py')
+        def metrics(epoch,shard,final,key='a'*192,**extra):
+            return {'erd_node_type':'validator','erd_public_key_block_sign':key,'erd_epoch_number':epoch,
+                    'erd_shard_id':shard,'erd_current_round':final+10,'erd_nonce':final+1,
+                    'erd_highest_final_nonce':final,'erd_is_syncing':0,**extra}
+        before=m.validator_placement('validator0',metrics(0,0,4))
+        after=m.validator_placement('validator0',metrics(1,1,6))
+        change={'role':'validator0','before':before,'after':after}
+        def h(label):
+            return hashlib.sha256(label.encode()).hexdigest()
+        def world(**w):
+            state={'final':6,'observer_final':8,'fork':False,'validator_shard':1,'key':'a'*192,'syncing':0,
+                   'observer_shard':1,'block_edit':None,'observer_syncing':0,'both_edit':None,'epoch':1,**w}
+            def read(port,path):
+                if path=='/node/status':
+                    if port==9500:
+                        state['final']+=1
+                        return {'metrics':metrics(state['epoch'],state['validator_shard'],state['final'],key=state['key'],
+                                                  erd_is_syncing=state['syncing'])}
+                    if port==10001:
+                        return {'metrics':{'erd_shard_id':state['observer_shard'],'erd_is_syncing':state['observer_syncing'],
+                                           'erd_highest_final_nonce':state['observer_final']}}
+                    raise AssertionError(port)
+                nonce=int(path.rsplit('/',1)[1])
+                block={'shard':1,'nonce':nonce,'round':nonce+10,'hash':h('b%d'%nonce),'stateRootHash':h('r%d'%nonce)}
+                if port==9500 and state['fork']:block['hash']=h('fork%d'%nonce)
+                if state['block_edit'] and port==10001:state['block_edit'](block)
+                if state['both_edit']:state['both_edit'](block)
+                return {'block':block}
+            return read
+        clock={'t':0.0}
+        def sleep(seconds): clock['t']+=seconds
+        def run(**w):
+            clock['t']=0.0
+            return m.reconcile_reassignments([change],read=world(**w),clock=lambda:clock['t'],sleep=sleep)
+        ok=run()
+        self.assertEqual([r['status'] for r in ok],['PASS'])
+        self.assertEqual(ok[0]['validatorBlock'],ok[0]['observerBlock'])
+        self.assertEqual(ok[0]['commonFinalNonce'],7)
+        for name,w in (('fork',{'fork':True}),('other identity',{'key':'b'*192}),
+                       ('back in the old shard',{'validator_shard':0}),('syncing',{'syncing':1}),
+                       ('observer of another shard',{'observer_shard':2}),
+                       ('no progress after the change',{'observer_final':6}),
+                       ('observer block without state root',{'block_edit':lambda b:b.pop('stateRootHash')}),
+                       ('observer block of another round',{'block_edit':lambda b:b.update(round=0)}),
+                       ('observer syncing',{'observer_syncing':1}),
+                       ('stale validator epoch',{'epoch':0}),
+                       ('observer sync flag not integer',{'observer_syncing':False}),
+                       ('observer shard not integer',{'observer_shard':True}),
+                       ('both blocks with an untyped shard',{'both_edit':lambda b:b.update(shard=True)}),
+                       ('both blocks with a malformed state root',{'both_edit':lambda b:b.update(stateRootHash='00')}),
+                       ('both blocks without a hash',{'both_edit':lambda b:b.pop('hash')})):
+            with self.subTest(name):
+                got=run(**w)
+                self.assertEqual(got[0]['status'],'FAIL',got)
+                self.assertGreaterEqual(clock['t'],30)
+        # The latest change of each validator is the one reconciled; no change means nothing to reconcile.
+        later=dict(change,after=dict(after,highestFinalNonce=7))
+        latest=m.reconcile_reassignments([change,later],read=world(),clock=lambda:clock['t'],sleep=sleep)
+        self.assertEqual([r['changeFinalNonce'] for r in latest],[7])
+        self.assertEqual(m.reconcile_reassignments([]),[])
+        # A truncated or malformed HTTP reply is an unavailable read, retried within the bound, never an escape.
+        import http.client
+        from unittest.mock import patch
+        with patch.object(m.http,'open',side_effect=http.client.BadStatusLine('x')):
+            self.assertIsNone(m.quiet_get(9500,'/node/status'))
+        # The health step reports the reconciliation and fails on any failed validator.
+        from contextlib import redirect_stdout
+        from io import StringIO
+        valid_row={'role':'validator0','shard':1,'status':'PASS'}
+        for changes,rows,status in (([],[],'NOT_APPLICABLE'),([change],[valid_row],'PASS'),
+                                    ([change],[valid_row,dict(valid_row,status='FAIL')],'FAIL'),
+                                    ([change],[],'FAIL'),([change],[dict(valid_row,role='validator1')],'FAIL'),
+                                    ([change],[dict(valid_row,shard=2)],'FAIL'),
+                                    ([change],[dict(valid_row,shard=True)],'FAIL'),
+                                    ([change],[valid_row,valid_row],'FAIL'),([], [valid_row], 'FAIL')):
+            with self.subTest(status=status):
+                out=StringIO()
+                with redirect_stdout(out):
+                    if status=='FAIL':
+                        with self.assertRaisesRegex(RuntimeError,'reconciliation failed'):
+                            m.report_reassignment_reconciliation(changes,reconcile=lambda c:rows)
+                    else:
+                        self.assertEqual(m.report_reassignment_reconciliation(changes,reconcile=lambda c:rows),status)
+                row=json.loads(out.getvalue())
+                self.assertEqual((row['kind'],row['status']),('passive-epoch-reassignment-reconciliation',status))
+
+    def test_monitor_retains_failed_public_observer_operands(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        m=load('monitor_diagnostics','templates/monitor.py')
+        # Attempt-9 initial public observer observations, all synchronized.
+        shards=(0,1,2,4294967295)
+        nodes=(1,2,2,1)
+        metrics={10000+i:{'erd_shard_id':shard,'erd_is_syncing':0,
+                          'erd_nonce':11,'erd_current_round':11,'erd_connected_nodes':nodes[i]}
+                 for i,shard in enumerate(shards)}
+        metrics.update({9500+i:{'erd_shard_id':0,'erd_is_syncing':0,
+                          'erd_nonce':11,'erd_current_round':11} for i in range(8)})
+        m.get=lambda port,path:{'data':{'metrics':metrics[port]}}
+        self.assertEqual(set(m.snapshot()),set(map(str,shards)))
+        # Distinct inert variations, not claims about the unretained failed poll.
+        for field,value,check,expected in (
+                ('erd_is_syncing',1,'observer syncing',0),
+                ('erd_shard_id',2,'observer shard',1)):
+            with self.subTest(field=field):
+                row=metrics[10001]
+                original=row[field]
+                row[field]=value
+                try:
+                    with redirect_stdout(StringIO()) as output:
+                        with self.assertRaisesRegex(AssertionError,check):
+                            m.snapshot()
+                    self.assertEqual(json.loads(output.getvalue()),{
+                        'kind':'ordinary-assertion-failure','check':check,
+                        'actual':value,'expected':expected,'role':'observer1',
+                        'port':10001,'round':11,'nonce':11,'connectedNodes':2})
+                finally:
+                    row[field]=original
 
     def test_lifecycle_block_matches_exact_hash_and_miniblock(self):
         m=load('lifecycle','lifecycle/lifecycle-proof.py')
@@ -330,6 +605,108 @@ Round = 440
                 self.assertTrue(m.termui_process_matches(125,node,expected))
         with patch.object(Path,'read_bytes',side_effect=FileNotFoundError):
             self.assertFalse(m.termui_process_matches(125,node,expected))
+        # F33-02: a command line without its final NUL is incomplete: never a match, never a shorter argv.
+        for raw in (b'\0'.join(x.encode() for x in expected),b'./termui\0--address\0127.0.0.1:1000',b''):
+            with patch.object(Path,'read_bytes',return_value=raw), patch.object(Path,'resolve',return_value=node):
+                self.assertFalse(m.termui_process_matches(125,node,expected))
+            with patch.object(Path,'read_bytes',return_value=raw), self.assertRaisesRegex(ValueError,'incomplete'):
+                m.process_argv(Path('/proc/125'))
+
+    def test_f33_02_ports_clear_never_takes_unreadable_or_incomplete_facts_as_absent(self):
+        import shutil
+        from unittest.mock import patch
+        m=load('ports_f33','ports-clear.py')
+        proc=self.root/'proc'; pkg=self.root/'pkg-f33'; other=self.root/'other-f33'
+        pkg.mkdir(); other.mkdir()
+        roots=[os.fsencode(pkg)]
+        def entry(comm='node\n',cwd=other,argv=b'./node\0',stat='S'):
+            if proc.exists():shutil.rmtree(proc)
+            e=proc/'123'; e.mkdir(parents=True)
+            (e/'comm').write_text(comm)
+            if cwd is not None:(e/'cwd').symlink_to(cwd)
+            (e/'cmdline').write_bytes(argv)
+            (e/'stat').write_text('123 (node) %s %s\n'%(stat,' '.join(['1']*49)))
+            return e
+        entry(); self.assertIsNone(m.programme_session(roots,proc))                 # another programme's node
+        entry(comm='bash\n',cwd=None); self.assertIsNone(m.programme_session(roots,proc))
+        active='Another programme native localnet process is active'
+        entry(cwd=pkg); self.assertEqual(m.programme_session(roots,proc),active)
+        entry(argv=b'./node\0-working-directory\0'+os.fsencode(pkg)+b'/node\0')
+        self.assertEqual(m.programme_session(roots,proc),active)
+        entry(argv=b'./node\0-working-directory\0'+os.fsencode(other)+b'\0')
+        self.assertIsNone(m.programme_session(roots,proc))
+        # F34-03: a command line without its final NUL proves nothing, whichever root it seems to name: refused
+        # unless the process positively exited. Before, one naming another root was taken as absent.
+        for root in (pkg,other):
+            with self.subTest(incomplete=str(root)):
+                entry(argv=b'./node\0-working-directory\0'+os.fsencode(root))
+                self.assertRegex(m.programme_session(roots,proc) or '',
+                                 '^Process facts of pid 123 unreadable \\(ValueError: command line record incomplete')
+                entry(argv=b'./node\0-working-directory\0'+os.fsencode(root),stat='Z')
+                self.assertIsNone(m.programme_session(roots,proc))
+        for name,kw in (('cwd unreadable',{'cwd':None}),('comm without its newline',{'comm':'node'}),
+                        ('comm of two lines',{'comm':'bash\nnode\n'})):
+            with self.subTest(name):
+                entry(**kw)
+                self.assertRegex(m.programme_session(roots,proc) or '','^Process facts of pid 123 unreadable')
+                entry(stat='Z',**kw); self.assertIsNone(m.programme_session(roots,proc))   # positively exited
+        e=entry(cwd=pkg)
+        with patch.object(m.os,'readlink',side_effect=PermissionError(13,'denied')):
+            self.assertRegex(m.programme_session(roots,proc),'^Process facts of pid 123 unreadable \\(PermissionError')
+        shutil.rmtree(e)
+        self.assertIsNone(m.programme_session(roots,proc))
+
+    def test_f34_04_monitor_reads_only_complete_records(self):
+        m=load('monitor_f34','templates/monitor.py')
+        head='  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n'
+        row='   0: 0100007F:2710 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 0 100 0 0 10 0\n'
+        self.assertEqual(len(m.net_rows('tcp',head+row)),1)
+        self.assertEqual(m.net_rows('tcp',head),[])
+        for name in ('tcp','tcp6','udp','udp6'):          # the host's own tables are complete records
+            with self.subTest(host=name):
+                m.net_rows(name,Path('/proc/net',name).read_text())
+        for name,table,text in (('no final newline','tcp',head+row[:-1]),('empty','tcp',''),
+                                ('no header','tcp',row),('row cut','tcp',head+row[:40]+'\n'),
+                                ('IPv4 width in tcp6','tcp6',head+row),('udp token count','udp',head+row),
+                                ('state not hex','tcp',head+row.replace(' 0A ',' 0X '))):
+            with self.subTest(name),self.assertRaises(ValueError):
+                m.net_rows(table,text)
+        proc=self.root/'proc-f34'; (proc/'123'/'task'/'123').mkdir(parents=True)
+        full='123 (a) b) S 1 '+' '.join(['0']*17)+' 77 '+' '.join(['0']*30)+'\n'
+        (proc/'123'/'stat').write_text(full)
+        self.assertEqual(m.process_identity(proc/'123'),(1,77))
+        for name,text in (('no final newline',full[:-1]),('cut',full[:60]+'\n'),('another pid',full.replace('123 (','124 (')),
+                          ('no space after comm',full.replace(') S',')S')),('extra field',full[:-1]+' 0\n'),
+                          ('non-numeric field',full.replace(' 77 ',' 7x '))):
+            with self.subTest(stat=name),self.assertRaises(ValueError):
+                (proc/'123'/'stat').write_text(text)
+                m.process_identity(proc/'123')
+        children=proc/'123'/'task'/'123'/'children'
+        children.write_text('126 '); self.assertEqual(m.timeout_child(proc/'123',123),126)
+        for text in ('126','12','','126 127 ','0 ','126 \n'):
+            with self.subTest(children=text),self.assertRaises(ValueError):
+                children.write_text(text); m.timeout_child(proc/'123',123)
+        import io
+        from unittest.mock import patch
+        tables={'tcp':head+row,'tcp6':'  sl  local_address remote_address st\n','udp':head,'udp6':head}
+        def opener(path,*args,**kwargs):
+            return io.StringIO(tables[path.rsplit('/',1)[1]])
+        with patch('builtins.open',opener):
+            self.assertEqual(m.listeners(),1)
+            for name in ('tcp','udp6'):
+                with self.subTest(listeners=name):
+                    saved=tables[name]; tables[name]=saved[:-1]
+                    with self.assertRaises(ValueError):
+                        m.listeners()
+                    tables[name]=saved
+        inventory='sp2-runtime\t$1\t%1\t10\tbash\nsp2-termui\t$2\t%2\t11\ttimeout\n'
+        self.assertEqual(m.pane_inventory(inventory)[1],'timeout')
+        # F34-04: the last row cut by one character is still a well-formed row when it is the runtime pane.
+        reordered='sp2-termui\t$2\t%2\t11\ttimeout\nsp2-runtime\t$1\t%1\t10\tbash\n'
+        self.assertEqual(m.pane_inventory(reordered)[1],'timeout')
+        for text in (inventory[:-1],reordered[:-1],inventory+'\n',inventory.split('\n')[0]+'\n'):
+            with self.subTest(panes=text),self.assertRaises(RuntimeError):
+                m.pane_inventory(text)
 
     def test_native_visibility_exact_executing_termui_image(self):
         from unittest.mock import patch
@@ -342,14 +719,15 @@ Round = 440
 
         def make_process(pid,parent,ticks,argv,image,children=None):
             p=proc/str(pid); p.mkdir()
-            fields=['S',str(parent)]+['0']*17+[str(ticks)]
+            # F34-04: the complete kernel record (52 fields); state, parent and start ticks at fields 3, 4, 22.
+            fields=['S',str(parent)]+['0']*17+[str(ticks)]+['0']*30
             (p/'stat').write_text(str(pid)+' (ordinary fixture) '+' '.join(fields)+'\n')
             (p/'cmdline').write_bytes(b'\0'.join(x.encode() for x in argv)+b'\0')
             (p/'cwd').symlink_to(node)
             (p/'exe').symlink_to(image)
             if children is not None:
                 task=p/'task'/str(pid); task.mkdir(parents=True)
-                (task/'children').write_text(' '.join(map(str,children)))
+                (task/'children').write_text(''.join('%d '%c for c in children))
             return p
 
         make_process(123,1,100,expected,selected)
@@ -411,8 +789,22 @@ Round = 440
         with patch.object(m,'__file__',str(self.root/'monitor.py')), patch.object(m.os,'getcwd',return_value=str(self.pkg)), \
              patch.object(m,'snapshot',side_effect=[start,intermediate,later]), patch.object(m,'listeners',return_value=1), patch.object(m.time,'sleep'), \
              patch.object(m,'get',return_value={'code':'successful'}), patch.object(m,'confirm_termui_shard1') as confirm, \
-             patch.object(m,'visibility_receipt',return_value=receipt) as visibility, redirect_stdout(StringIO()) as out:
+             patch.object(m,'visibility_receipt',return_value=receipt) as visibility, \
+             patch.object(m,'report_reassignment_reconciliation',wraps=m.report_reassignment_reconciliation) as reconciled, \
+             redirect_stdout(StringIO()) as out:
             m.main()
+        reconciled.assert_called_once_with([])
+        self.assertIn({'kind':'passive-epoch-reassignment-reconciliation','status':'NOT_APPLICABLE','validators':[]},
+                      [json.loads(line) for line in out.getvalue().splitlines()])
+        # A failed post-reassignment reconciliation fails the health step before any later observation.
+        with patch.object(m,'__file__',str(self.root/'monitor.py')), patch.object(m.os,'getcwd',return_value=str(self.pkg)), \
+             patch.object(m,'snapshot',side_effect=[start,later]), patch.object(m,'listeners',return_value=1), \
+             patch.object(m,'get',return_value={'code':'successful'}) as get, patch.object(m,'confirm_termui_shard1') as confirm2, \
+             patch.object(m,'report_reassignment_reconciliation',side_effect=RuntimeError('reconciliation failed')), \
+             redirect_stdout(StringIO()):
+            with self.assertRaisesRegex(RuntimeError,'reconciliation failed'):
+                m.main()
+            get.assert_not_called(); confirm2.assert_not_called()
         command=['/usr/bin/tmux','-f','/dev/null','-S',str(self.pkg/'operator.sock')]
         confirm.assert_called_once_with(command)
         visibility.assert_called_once_with(command,manifest,self.pkg)
@@ -468,6 +860,20 @@ Round = 440
             with self.assertRaisesRegex(RuntimeError,'pane process does not name the selected command'):
                 m.visibility_receipt(command,manifest,self.pkg)
 
+    def test_f34_04_lifecycle_runner_row_without_its_newline_is_never_a_row(self):
+        import sys
+        from unittest.mock import patch
+        m=load('lifecycle_rows','lifecycle/lifecycle-proof.py')
+        (self.root/'runner-source').mkdir(exist_ok=True)
+        done={'kind':'ordinary-step','step':'a','status':'PASS','hash':'a'*64}
+        cut={'kind':'ordinary-step','step':'b','status':'PASS','hash':'b'*64}
+        code='import json,sys; print(json.dumps(%r)); sys.stdout.write(json.dumps(%r))'%(done,cut)
+        emitted=[]
+        with patch.object(m,'ROOT',self.root), patch.object(m,'emit',emitted.append):
+            self.assertEqual(m.run_child([sys.executable,'-c',code],dict(os.environ)),0)
+        self.assertEqual(emitted,[done,{'kind':'runner-output','message':json.dumps(cut),'incomplete':True}])
+        self.assertEqual((list(m.HASHES),[r['step'] for r in m.ROWS]),(['a'*64],['a']))
+
     def test_admin_ack_boundary_never_invokes_ordinary_comparator(self):
         from unittest.mock import patch
         m=load('bounded_lifecycle','lifecycle/lifecycle-proof.py')
@@ -500,5 +906,63 @@ Round = 440
         self.assertFalse(m.gateway_window_ready(clock,profile,deadline))
         self.assertTrue(m.gateway_window_ready(clock|{'erd_block_timestamp_ms':1796152315800},profile,deadline))
         self.assertFalse(m.gateway_window_ready(clock|{'erd_block_timestamp_ms':1796152315800,'erd_current_round':39},profile,deadline))
+
+def seal_constant(name):
+    import ast
+    tree=ast.parse((HERE/'seal-package.py').read_text())
+    values=[ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign)
+            and [getattr(t,'id',None) for t in n.targets]==[name]]
+    assert len(values)==1,name
+    return values[0]
+
+
+SP2_13_OP05_PARTS=seal_constant('SP2_13_OP05_PARTS')
+
+
+class OP05PartTests(unittest.TestCase):
+    def test_the_two_parts_are_disjoint_and_together_the_whole_plan_in_order(self):
+        import re
+        overrides=(HERE/'templates/local-overrides.sh').read_text()
+        shards=int(re.search(r'^export SHARDCOUNT=([0-9]+)$',overrides,re.M).group(1))
+        plan=[[s,k] for s in list(range(shards))+['metachain'] for k in ('observer','validator')]
+        one,two=SP2_13_OP05_PARTS['1'],SP2_13_OP05_PARTS['2']
+        self.assertEqual(sorted(SP2_13_OP05_PARTS),['1','2'])
+        self.assertFalse([r for r in one if r in two])
+        self.assertEqual(one+two,plan)
+        # Each part's worst case fits the OP-05 cap, as the seal test checks for the sealed list.
+        bounds=seal_constant('SP2_13_BOUNDS')
+        for roles in (one,two):
+            self.assertLessEqual(len(roles)*sum(v for k,v in bounds.items() if k!='spare_seconds'),600-60-202)
+
+
+class PrepareSelectorTests(unittest.TestCase):
+    """prepare.sh accepts only the op05 (with its part) and composed (without a part) selections, and only with the
+    ordinary runtime; it refuses before reading any argument, so the arguments here are never used."""
+    def prepare(self,selection,ordinary='1',part='1'):
+        env={'PATH':'/usr/bin:/bin','DRWA_SP2_13_PROCEDURES':selection,'DRWA_ORDINARY_TRANSACTIONS':ordinary,
+             'DRWA_SP2_13_OP05_PART':part}
+        return subprocess.run(['bash',str(HERE/'prepare.sh'),*['/nonexistent']*6],capture_output=True,text=True,env=env)
+    def test_only_op05_with_the_ordinary_runtime(self):
+        for selection in ('op11','op05|op10','op05,op10','OP05',' op05','op06'):
+            with self.subTest(selection=selection):
+                r=self.prepare(selection); self.assertEqual(r.returncode,2)
+                self.assertIn('invalid SP2-13 procedure selector',r.stderr)
+        r=self.prepare('op05',ordinary='0'); self.assertEqual(r.returncode,2)
+        self.assertIn('SP2-13 procedures need the ordinary runtime',r.stderr)
+        for part in ('','3',' 1','12'):
+            with self.subTest(part=part):
+                r=self.prepare('op05',part=part); self.assertEqual(r.returncode,2)
+                self.assertIn('invalid SP2-13 OP-05 part selector',r.stderr)
+        for part in ('1','2'):
+            r=self.prepare('op05',part=part); self.assertNotIn('SP2-13',r.stderr)
+    def test_composed_with_the_ordinary_runtime_and_no_part(self):
+        r=self.prepare('composed',ordinary='0',part=''); self.assertEqual(r.returncode,2)
+        self.assertIn('SP2-13 procedures need the ordinary runtime',r.stderr)
+        for part in ('1','2',' '):
+            with self.subTest(part=part):
+                r=self.prepare('composed',part=part); self.assertEqual(r.returncode,2)
+                self.assertIn('an OP-05 part is selected only with op05',r.stderr)
+        r=self.prepare('composed',part=''); self.assertNotIn('SP2-13',r.stderr)
+        self.assertNotIn('OP-05',r.stderr)
 
 if __name__=='__main__': unittest.main()

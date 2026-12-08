@@ -57,6 +57,9 @@ def run_child(command,env):
     p=subprocess.Popen(command,stdout=subprocess.PIPE,text=True,env=env,cwd=ROOT/'runner-source')
     assert p.stdout is not None
     for line in p.stdout:
+        if not line.endswith('\n'):    # a row cut at the runner's end is never a row
+            emit({'kind':'runner-output','message':line,'incomplete':True})
+            continue
         try: row=json.loads(line)
         except ValueError:
             emit({'kind':'runner-output','message':line.rstrip()})

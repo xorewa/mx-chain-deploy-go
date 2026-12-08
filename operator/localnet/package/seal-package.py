@@ -13,6 +13,50 @@ if release.get('native_vm_artifacts') != release_identity(pkg/'native-vm'):
  raise ValueError('native VM artifacts differ from release preimage')
 mode=sys.argv[3] if len(sys.argv)>3 else 'ordinary'
 if mode not in ('ordinary',QUALIFICATION): raise ValueError('unknown node build selection')
+# SP2-13: one sealed procedure per package, run by the launcher before shutdown.
+SP2_13_PROCEDURES={'':None,'op05':['op05'],'composed':['composed'],'op10':['op10']}
+# Per-role bounds (seconds) the procedures read from the manifest (role_restart.restart_bounds).
+# stop_seconds, derived from the pinned node (node/nodeRunner.go at 286d0e6590): after SIGINT, waitForSignal
+# (:1181) waits for closeAllComponents, which first sleeps closeComponentsDelay (:1841), the RoundDuration of the
+# chain parameters current at start (:725; config_*.toml ChainParametersByEpoch: 4000 ms for the epoch-0 start of
+# every sealed role), and force-closes after maxTimeToClose (:81, 10 s) + closeComponentsDelay (:1221) = 14 s. The
+# exit path after waitForSignal returns has no bound of its own; no margin is added. 14 s is therefore the stop
+# floor each role keeps free in its budget (role_restart.stop_floor, checked dry and live), not a bound of the
+# process exit: every exit wait is bounded by the sealed OP-05 budget instead (role_restart.RoleRestarter).
+# The other bounds were measured in the attempt-12 node logs (build/f1r22n12-session view-node_working_dirs/*/logs):
+# process start to storageBootstrapper load 11.5-16.3 s. Rounds are 600 ms from epoch 2.
+SP2_13_BOUNDS={'stop_seconds':14,'ready_seconds':24,'reload_seconds':2,'agreement_seconds':6,'spare_seconds':60}
+# The OP-05 role set, one observer and one validator of every shard in plan order (shards 0, 1, 2, then the
+# metachain), split in two packages (coordinator decision, 7 Dec): each part's roles at stop+ready+reload+agreement
+# fit the OP-05 cap, 600 - 60 spare - about 202 s elapsed at OP-05 = about 338 s; eight roles do not.
+SP2_13_OP05_PARTS={'1':[[0,'observer'],[0,'validator'],[1,'observer'],[1,'validator']],
+                   '2':[[2,'observer'],[2,'validator'],['metachain','observer'],['metachain','validator']]}
+# The composed fault (lifecycle/composed_fault.py) reads these from the manifest (composed_bounds), checked against
+# the cap before its one submission together with two restarts at the bounds above. canonical_seconds: the sealed
+# read-only reconciliation polls observeOrdinary (lifecycle/ordinary-observation.mjs:5, :20) and
+# observeOrdinaryCanonical (lifecycle/ordinary-canonical.mjs:301, :335) at most 25 times each 2000 ms apart = 100 s,
+# plus a chosen 20 s, not measured, for the runner's start and its reads. submit_seconds (the runner's start, one
+# network-config and one nonce read, one send; also the read-only pair selection) and window_seconds (submission to
+# the source execution; 600 ms rounds from epoch 2 make 20 s about 33 rounds) are chosen bounds, not measurements.
+# fund_seconds (the one same-shard funding of the fresh sender: one send, its process result, and the read-only final
+# readback on the source observer; about 66 rounds at 600 ms) is a chosen bound, not a measurement; checked with the
+# rest against the cap before the funding.
+SP2_13_COMPOSED_BOUNDS={'submit_seconds':20,'window_seconds':20,'canonical_seconds':120,'fund_seconds':40}
+sp2_13=os.environ.get('DRWA_SP2_13_PROCEDURES','')
+if sp2_13 not in SP2_13_PROCEDURES: raise ValueError('unknown SP2-13 procedure selection')
+op05_part=os.environ.get('DRWA_SP2_13_OP05_PART','')
+if (op05_part in SP2_13_OP05_PARTS) != (sp2_13=='op05') or (sp2_13=='composed' and op05_part!=''):
+ raise ValueError('unknown SP2-13 OP-05 part selection')
+if sp2_13=='op10':
+ if (mode!='ordinary' or op05_part or os.environ.get('DRWA_ORDINARY_TRANSACTIONS','0')!='0'
+     or os.environ.get('DRWA_LIFECYCLE_PROOF','0')!='0'
+     or any((assembly/name).exists() or (assembly/name).is_symlink() for name in ('ordinary-runtime.sha256','lifecycle-runtime.sha256'))):
+  raise ValueError('OP-10 passive selection refuses other runtime selections or OP-05 parts')
+ if any((assembly/name).read_bytes() != (Path(__file__).resolve().parent/'templates'/name).read_bytes()
+        for name in ('monitor.py','monitor.sh')):
+  raise ValueError('OP-10 monitor differs from selected source')
+elif sp2_13 and (mode!='ordinary' or not (assembly/'ordinary-runtime.sha256').is_file()):
+ raise ValueError('SP2-13 procedures are sealed only with the ordinary runtime')
 qualification=None
 if mode == QUALIFICATION:
  qualification=json.loads((assembly/'pinned/node-build-selection.json').read_text())
@@ -51,6 +95,9 @@ for role,count in [('validator',8),('observer',4)]:
   else: argv+=['-sk-index',str(i)]
   argv+=['-working-directory',str(wd),'-config',str(main),'--nodes-setup-file',str(cfg/'nodesSetup.json'),'--drwa-config',str(cfg/'drwa.toml')]
   roles.append({'id':rid,'cwd':str(pkg/'node'),'argv':argv,'writer_leaves':['logs','stats','health-records','compiledSCStorage','temp']})
+# Bind monitor's fixed read-only reassignment census to the actual sealed role arguments.
+from templates.monitor import validate_reassignment_roles
+validate_reassignment_roles(roles)
 record.write_text(content)
 anchor=f'{digest(record)}:{record.stat().st_size}:{record}'
 for role in roles:
@@ -81,6 +128,28 @@ if qualification is not None:
 if (assembly/'lifecycle-runtime.sha256').is_file():
  manifest['lifecycle_runtime_sha256']=digest(assembly/'lifecycle-runtime.sha256')
  manifest['operator_argv']['health']['timeout_seconds']=500
+if (assembly/'ordinary-runtime.sha256').is_file():
+ if mode != 'ordinary' or 'lifecycle_runtime_sha256' in manifest:
+  raise ValueError('ordinary runner cannot be combined with qualification or lifecycle proof')
+ manifest['ordinary_runtime_sha256']=digest(assembly/'ordinary-runtime.sha256')
+if sp2_13=='op10':
+ from launch_startup_view import OP10_OBSERVATIONS
+ receipt_dir=assembly/'op10-receipt'
+ receipt_dir.mkdir()
+ (receipt_dir/'templates').mkdir()
+ for relative in ('reassignment_receipt.py','templates/monitor.py'):
+  shutil.copy2(Path(__file__).resolve().parent/relative,receipt_dir/relative)
+ manifest['sp2_13_procedures']=['op10']
+ manifest['sp2_13_op10']={'status':'REQUIRED_AT_LAUNCH',
+  'observations':list(OP10_OBSERVATIONS),
+  'receipt_sha256':digest(receipt_dir/'reassignment_receipt.py')}
+elif SP2_13_PROCEDURES[sp2_13] is not None:
+ manifest['sp2_13_procedures']=SP2_13_PROCEDURES[sp2_13]
+ manifest['sp2_13_bounds']=dict(SP2_13_BOUNDS)
+ if sp2_13=='op05':
+  manifest['sp2_13_op05_roles']=[list(role) for role in SP2_13_OP05_PARTS[op05_part]]
+ else:
+  manifest['sp2_13_composed_bounds']=dict(SP2_13_COMPOSED_BOUNDS)
 manifest_path.write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n')
 print('Native package identity:',native)
 print('Manifest SHA-256:',digest(manifest_path))
