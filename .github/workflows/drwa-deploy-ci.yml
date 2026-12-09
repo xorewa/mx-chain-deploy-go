@@ -13,7 +13,7 @@ jobs:
   conventional:
     # Manual dispatch is limited to the same repository and development ref.
     if: github.repository == 'xorewa/mx-chain-deploy-go' && github.ref == 'refs/heads/drwa/sp2/sp2-13-deploy-ef8'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     env:
       GOTOOLCHAIN: local
@@ -58,11 +58,10 @@ jobs:
           (cd "$node_dir"; go mod download; go mod verify)
           echo "DRWA_DERIVATION_NODE_DIR=$node_dir" >> "$GITHUB_ENV"
       - name: Install declared package-test prerequisites
-        # The sealed monitor calls /usr/bin/python3 directly. The package
-        # requires Python >=3.11; the runner image must satisfy that floor.
+        # Keep the runner's system Python and namespace policy unchanged.
+        # The package test step supplies its >=3.11 interpreter privately.
         run: |
           set -euo pipefail
-          /usr/bin/python3 -I -B -c 'import hashlib, sys; assert sys.version_info >= (3, 11); assert callable(hashlib.file_digest)'
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bubblewrap iproute2 util-linux
           test -x /usr/bin/bwrap
@@ -89,14 +88,28 @@ jobs:
           set -euo pipefail
           package="$PWD/operator/localnet/package"
           python=$(find "$RUNNER_TOOL_CACHE/Python" -path "*/3.12.*/x64/bin/python3.12" -type f | sort -V | tail -1)
-          test -n "$python"
-          # Bring up only the private loopback for the positive control.
-          # Drop namespace-root's DAC overrides before running the tests so
-          # the existing unreadable-directory assertions retain their meaning.
-          unshare --user --map-root-user --net -- bash -euo pipefail -c '
+          test -x "$python"
+          "$python" -I -B -c 'import hashlib, sys; assert sys.version_info >= (3, 11); assert callable(hashlib.file_digest)'
+          # The sealed monitor also uses /usr/bin/python3 directly, and the
+          # sealing test deliberately restricts PATH. Bind an executable shim
+          # only inside a private mount namespace, not over the host Python.
+          shim=$(mktemp)
+          trap 'rm -f -- "$shim"' EXIT
+          printf '#!/bin/bash\nexec %q "$@"\n' "$python" > "$shim"
+          chmod 0555 "$shim"
+          # Only the private loopback is brought up for the positive control.
+          # Drop namespace-root DAC overrides to preserve permission checks.
+          unshare --user --map-root-user --mount --propagation private --net -- bash -euo pipefail -c '
+            target=$(readlink -f /usr/bin/python3)
+            test -f "$target"
+            test "$target" != "$(readlink -f "$1")"
+            mount --bind "$2" "$target"
+            mount -o remount,bind,ro "$target"
             ip link set lo up
-            exec setpriv --bounding-set=-dac_override,-dac_read_search --inh-caps=-all --ambient-caps=-all --no-new-privs "$@"
-          ' -- "$python" -m unittest discover -s "$package" -p "test_*.py" -v
+            /usr/bin/python3 -I -B -c "import os, sys; assert os.path.samefile(sys.executable, sys.argv[1])" "$1"
+            PATH=/usr/bin:/bin python3 -I -B -c "import os, sys; assert os.path.samefile(sys.executable, sys.argv[1])" "$1"
+            exec setpriv --bounding-set=-dac_override,-dac_read_search --inh-caps=-all --ambient-caps=-all --no-new-privs "$1" -m unittest discover -s "$3" -p "test_*.py" -v
+          ' -- "$python" "$shim" "$package"
           # The native derivation invocation retains its original identity,
           # isolation and inputs, separate from the loopback test namespace.
           unshare --user --map-current-user --net -- bash -euo pipefail -c '
