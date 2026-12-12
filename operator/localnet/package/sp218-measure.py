@@ -40,7 +40,7 @@ SCHEMA = MARK + "-sp218-runtime-v1"
 SEGMENT = "guardian-delayed-activation"
 PINS = ("candidate", "reference")
 # Exact joined sources; any change must be re-reviewed before reuse.
-PREPARE_SHA256 = "e6436ca418a8d19d77e0bdd0980b10cf5566b11c9237836dde843d7505742a02"
+PREPARE_SHA256 = "26936b9741c95da7bb036c68f330694d43273af75cf32a48f24b68b2bc862705"
 SEAL_SHA256 = "3c21382c49ad7e13e57f15632f60b484a0fad1a57180ad0809c8db30d6d9777b"
 PREPARE_CUT = 'PYTHONDONTWRITEBYTECODE=1 python3 "$here/seal-package.py" "$a" "$a/pinned/node-source" "$mode"\n'
 SEAL_CUT = "# Package-relative frozen operator, outside package to avoid recursive identity.\n"

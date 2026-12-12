@@ -27,6 +27,7 @@ META = 4294967295
 REFERENCE = "5123176d1fa9237e52df2680d4e8bbcdc3ceb11a"
 SHARDS = (0, 1, 2, META)
 WALLETS = ("issuer", "same", "remote1", "remote2")
+FINALIZED_V3_ALLSFT = "allsft-roles-finalized-v3"
 ROLE_SLOTS = ("observer0", "validator2", "observer1", "validator4",
               "observer2", "validator6", "observer3", "validator0")
 ALL_ROLES = tuple(f"observer{i}" for i in range(4)) + tuple(f"validator{i}" for i in range(8))
@@ -465,8 +466,13 @@ def segments():
 
 
 def segment(name):
-    require(name in segments(), "unknown ordinary observation segment")
-    return segments()[name]
+    available = segments()
+    if name == FINALIZED_V3_ALLSFT:
+        # Explicit qualification selector. Do not add it to the historical
+        # measurement roster or change the pre-enforcement ALLSFT plan.
+        return {**available["allsft-roles"], "name": name, "finalized_v3": True}
+    require(name in available, "unknown ordinary observation segment")
+    return available[name]
 
 
 def resolve(value, bindings):
@@ -1179,6 +1185,10 @@ def runner_rpc(request):
     cmd=request["command"]
     if cmd == "segment": return segment(request["name"])
     if cmd == "guardian-config": return guardian_config_delay(request["config"])
+    if cmd == "v3-config": return v3_config(request["config"], request["candidate"])
+    if cmd == "v3-floor": return finalized_v3_floor(request["rows"], request["config"])
+    if cmd == "v3-read":
+        return verify_v3_read(request["read"], request["config"], request["floor"])
     b=selected_bindings(request.get("bindings", {}))
     if cmd == "materialize": return materialize(request["step"],b,request["network"])
     if cmd == "read": return read_request(request["spec"],b,request["block_hash"])
@@ -1212,6 +1222,11 @@ def transcript_rows(records, selected, manifest_hash):
             records[-1]["status"]=="PASS" and records[-1]["name"]==selected["name"] and
             records[-1]["manifest_sha256"]==manifest_hash, "segment terminal receipt missing")
     allowed={"sp218-submitted","sp218-funding","sp218-observation","sp218-restart-request","sp218-segment"}
+    if selected.get("finalized_v3"):
+        allowed.add("sp218-v3-floor")
+        require(records[0]["kind"] == "sp218-v3-floor" and records[0].get("manifest_sha256") == manifest_hash
+                and sum(r["kind"] == "sp218-v3-floor" for r in records) == 1,
+                "finalized V3 floor must precede every submission")
     require(all(r["kind"] in allowed for r in records), "unknown ordinary transcript row")
     require(sum(r["kind"]=="sp218-segment" for r in records)==1, "duplicate segment result")
     funding=[r for r in records if r["kind"]=="sp218-funding"]
@@ -1270,7 +1285,7 @@ def pre_v3_account_root(header_hash, epoch, header_root, scheduled_state_lookup)
 
 
 def reward_query_coordinate(block, proof, *, account=False, error="native reward readback differs",
-                            scheduled_state_lookup=None):
+                            scheduled_state_lookup=None, require_v3=False):
     """Independently derive the native query hash, nonce and root from the
     retained final canonical headers (scQueryService.go:377-427)."""
     shard = block.get("shard")
@@ -1335,7 +1350,7 @@ def reward_query_coordinate(block, proof, *, account=False, error="native reward
         previous = current
     first, successor = headers[:2]
     if version(first["native"]) == "pre-v3":
-        require(len(headers) == 2, error)
+        require(not require_v3 and len(headers) == 2, error)
         header_root = digest(native_base(first["native"])["rootHash"])
         if account:
             root = pre_v3_account_root(block["hash"], block["epoch"], header_root, scheduled_state_lookup)
@@ -1365,6 +1380,54 @@ def reward_query_coordinate(block, proof, *, account=False, error="native reward
                 matches.append(digest(base.get("rootHash")))
     require(len(matches) == 1 and hash64(matches[0]), error)
     return {"hash": block["hash"], "nonce": nonce, "rootHash": matches[0]}
+
+
+V3_CONFIG_FILES = ("enableEpochs.toml", "enableRounds.toml")
+
+
+def v3_config(files, candidate):
+    # This selector is bound to the existing synthetic template and both
+    # arms' matching native activation inputs. The reference has no DRWA TOML.
+    require(set(files) == set(V3_CONFIG_FILES) | ({"drwa.toml"} if candidate else set()),
+            "finalized V3 configuration roster differs")
+    epoch = tomllib.loads(files["enableEpochs.toml"])["EnableEpochs"]["SupernovaEnableEpoch"]
+    configured_round = tomllib.loads(files["enableRounds.toml"])["RoundActivations"]["SupernovaEnableRound"]["Round"]
+    # make-synthetic-inputs.py pins the candidate enforcement epoch/round.
+    require(type(epoch) is int and epoch == 2 and configured_round == "40",
+            "finalized V3 activation coordinate differs")
+    if candidate:
+        overlay = tomllib.loads(files["drwa.toml"])
+        require(type(overlay.get("DRWAEnforcementEnableEpoch")) is int
+                and overlay["DRWAEnforcementEnableEpoch"] == epoch
+                and overlay["DRWASyntheticLifecycle"]["ClassifiedSyntheticQualification"] is True,
+                "candidate synthetic enforcement input differs")
+    return {"epoch": epoch, "round": int(configured_round)}
+
+
+def verify_v3_read(row, activation, floor=None):
+    block = row["block"]
+    shard = block["shard"]
+    status = row["status"]
+    canonical_block(block, status, shard)
+    require(shard in SHARDS and type(block["epoch"]) is int and type(block["round"]) is int
+            and block["epoch"] >= activation["epoch"] and block["round"] >= activation["round"],
+            "read precedes selected native activation")
+    if floor is not None:
+        point = floor[str(shard)]
+        require(block["nonce"] > point["nonce"] or
+                (block["nonce"] == point["nonce"] and block["hash"] == point["hash"]),
+                "read precedes finalized V3 floor")
+    proof = row["rootProof"]
+    require(proof["status"]["erd_highest_final_nonce"] >= status["erd_highest_final_nonce"],
+            "native finality regressed before execution result")
+    expected = reward_query_coordinate(block, proof, error="finalized V3 execution result required", require_v3=True)
+    return {"nonce": expected["nonce"], "hash": expected["hash"]}
+
+
+def finalized_v3_floor(rows, activation):
+    require(isinstance(rows, list) and [r["block"]["shard"] for r in rows] == list(SHARDS),
+            "finalized V3 shard roster differs")
+    return {str(row["block"]["shard"]): verify_v3_read(row, activation) for row in rows}
 
 
 def check_stake_evidence(evidence, addresses, genesis, nodes, launcher):
@@ -1441,6 +1504,22 @@ def verify_segment_transcript(records, manifest_bytes, launcher, restart_record=
             funding["node_commit"]==manifest["node"]["commit"],"ordinary manifest/binary identity differs")
     check_role_status(funding["rolesBefore"]);check_role_status(terminal["rolesAfter"])
     package=Path(manifest["package_root"])
+    if selected.get("finalized_v3"):
+        candidate = manifest["schema"] == "f3-sealed-localnet-manifest-v1"
+        require(candidate or manifest["schema"] == "sp218-upstream-reference-v1", "finalized V3 arm differs")
+        files = V3_CONFIG_FILES + (("drwa.toml",) if candidate else ())
+        activation = v3_config({name: sealed_member(manifest, package, "node/config/"+name).decode()
+                                for name in files}, candidate)
+        floor = finalized_v3_floor(records[0]["rows"], activation)
+        for item in (funding["stakeBefore"], funding["stakeAfter"], terminal["stakeFinal"]):
+            verify_v3_read(item, activation, floor)
+        for item in funding["funding"]:
+            for phase in ("before", "after"):
+                verify_v3_read(item[phase]["observed"], activation, floor)
+        for item in observed:
+            for phase in ("before", "after"):
+                for row in item["row"][phase]:
+                    verify_v3_read(row, activation, floor)
     genesis=json.loads(sealed_member(manifest,package,"node/config/genesis.json"))
     nodes=json.loads(sealed_member(manifest,package,"node/config/nodesSetup.json"))
     cost=tomllib.loads(sealed_member(manifest,package,"node/config/systemSmartContractsConfig.toml").decode())["ESDTSystemSCConfig"]["BaseIssuingCost"]
@@ -1529,6 +1608,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("plan")
     commands.add_parser("segments")
+    commands.add_parser("select-segment").add_argument("name")
     commands.add_parser("rpc")
     guardian_config=commands.add_parser("configure-guardian")
     guardian_config.add_argument("config_dir",type=Path)
@@ -1546,6 +1626,12 @@ def main():
         return
     if args.command == "segments":
         print(json.dumps(segments(), indent=2))
+        return
+    if args.command == "select-segment":
+        try:
+            segment(args.name)
+        except ObservationFailure as error:
+            parser.exit(2, str(error)+"\n")
         return
     if args.command == "configure-guardian":
         # Both candidate and native reference invoke this exact command

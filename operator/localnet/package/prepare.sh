@@ -31,7 +31,7 @@ esac
 here=$(cd "$(dirname "$0")" && pwd)
 if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
  [[ "${DRWA_ORDINARY_TRANSACTIONS:-0}" == 1 && -z "${DRWA_SP2_13_PROCEDURES:-}" ]]
- printf '%s' "$DRWA_SP218_SEGMENT" | python3 -I -B -c 'import json,sys; name=sys.stdin.read(); data=json.loads(__import__("subprocess").check_output([sys.executable,"-I","-B",sys.argv[1],"segments"])); assert name in data' "$here/lifecycle/sp218_observations.py"
+ python3 -I -B "$here/lifecycle/sp218_observations.py" select-segment -- "$DRWA_SP218_SEGMENT"
 fi
 deploy=$(git -C "$here" rev-parse --show-toplevel)
 node_repo=$(realpath -e "$2"); proxy_repo=$(realpath -e "$3"); material_repo=$(realpath -e "$5")

@@ -280,6 +280,14 @@ export async function projectionRootReadback(read,block,pause){
   }
 }
 
+export async function approveFinalizedV3Start(collect,remaining,planningSeconds){
+  const receipt=await collect();
+  // The inherited deadline is at most first node start + 540s. Preserve
+  // the complete planned operation window after the format transition.
+  requireOrdinary(remaining()>=planningSeconds*1000,"ordinary procedure budget insufficient before funding");
+  return receipt;
+}
+
 // Only predicate operands and a recognized Python refusal are retained; not
 // the Python traceback, request body, keys, or the rest of the API response.
 export function guardianProjectDiagnostic(spec,observed,bindings,rpcResult){

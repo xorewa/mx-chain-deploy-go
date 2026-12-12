@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {checkFresh,checkFunding,checkCheckpoint,runSteps} from "./sp218-runner-core.mjs";
+import {checkFresh,checkFunding,checkCheckpoint,runSteps,approveFinalizedV3Start} from "./sp218-runner-core.mjs";
 const genesis=[{address:"owner",stakingvalue:"10"}],nodes={initialNodes:[{address:"reward",pubkey:"public"}]},
   direct=[{address:"owner",total:"10"}],delegated=[{delegatorAddress:"delegator",total:"5"}],rewards=[{pubkey:"public",address:"actual-reward"}];
 test("fresh wallet eligibility requires all actual staking/owner sources",()=>{
@@ -686,4 +686,17 @@ test("oversized terminal and proof inputs retain counts and bounded coordinate s
     assert.equal(JSON.parse(lines[1]).kind,"diagnostic-size-limit");
     assert.equal(lines.join("").includes("UNRECORDED"),false);
   }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test("finalized V3 collection must leave the full funding and operation reserve",async()=>{
+  const receipt={floor:{0:{nonce:30}}};
+  let remaining=240000;
+  const collect=async()=>{remaining=220000;return receipt;};
+  assert.equal(await approveFinalizedV3Start(collect,()=>remaining,220),receipt);
+  remaining=240000;
+  const late=async()=>{remaining=219999;return receipt;};
+  await assert.rejects(approveFinalizedV3Start(late,()=>remaining,220),
+    {message:"ordinary procedure budget insufficient before funding"});
+  await assert.rejects(approveFinalizedV3Start(async()=>{throw Error("missing native finality");},
+    ()=>240000,220),{message:"missing native finality"});
 });

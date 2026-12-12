@@ -9,7 +9,7 @@ import {spawnSync} from "node:child_process";
 import {createInterface} from "node:readline";
 import {fileURLToPath} from "node:url";
 import {join} from "node:path";
-import {requireOrdinary, checkFresh, checkFunding, runSteps, observeSelectedOutcome, readRetainedAt, observeGuardianActivation, requireNativeAPIResponse, readCanonicalVMQueryBlock, appendRewardDiagnostic, requireRewardReadback, rewardRootReadback, rewardQueryCoordinate, guardianProjectDiagnostic, ordinaryReadStageReason, ordinaryReadRefusalDiagnostic, stepRefusalDiagnostic, projectionRootReadback, readProjectionBlock, rewardRootDiagnostic, diagnosticSpec, diagnosticPoint} from "./sp218-runner-core.mjs";
+import {requireOrdinary, checkFresh, checkFunding, runSteps, observeSelectedOutcome, readRetainedAt, observeGuardianActivation, requireNativeAPIResponse, readCanonicalVMQueryBlock, appendRewardDiagnostic, requireRewardReadback, rewardRootReadback, rewardQueryCoordinate, guardianProjectDiagnostic, ordinaryReadStageReason, ordinaryReadRefusalDiagnostic, stepRefusalDiagnostic, projectionRootReadback, readProjectionBlock, rewardRootDiagnostic, diagnosticSpec, diagnosticPoint, approveFinalizedV3Start} from "./sp218-runner-core.mjs";
 
 const META=4294967295, shards=[0,1,2,META], base="http://127.0.0.1:7950";
 const json=v=>JSON.stringify(v,(_,x)=>typeof x==="bigint"?x.toString():x);
@@ -89,6 +89,18 @@ async function main() {
     const config=(await member("node/config/config_"+role+".toml")).toString();
     network.selectedGuardianDelay=rpc("guardian-config",{config});
   }
+  let v3Activation, v3Floor;
+  if(segment.finalized_v3){
+    requireOrdinary(process.env.RWA_SP218_PAIRED_INPUT==="1","finalized V3 requires paired input");
+    const candidate=manifest.schema==="f3-sealed-localnet-manifest-v1";
+    requireOrdinary(candidate||manifest.schema==="sp218-upstream-reference-v1","finalized V3 arm differs");
+    const names=["enableEpochs.toml","enableRounds.toml",...(candidate?["drwa.toml"]:[])];
+    const config=Object.fromEntries(await Promise.all(names.map(async name=>[name,(await member("node/config/"+name)).toString()])));
+    v3Activation=rpc("v3-config",{config,candidate});
+  }
+  const verifyV3Read=(block,status,rootProof)=>{
+    if(v3Activation)rpc("v3-read",{read:{block,status,rootProof},config:v3Activation,floor:v3Floor});
+  };
   const cost=(await member("node/config/systemSmartContractsConfig.toml")).toString().match(/^\s*BaseIssuingCost\s*=\s*"([0-9]+)"/m);
   requireOrdinary(cost,"ordinary issuing cost unavailable");
   // Large values travel as decimal strings, not JS Number.
@@ -130,6 +142,7 @@ async function main() {
     const staking=new Address(Uint8Array.from([...Array(9).fill(0),1,...Array(20).fill(0),255,255])).toBech32();
     let rewards, roots;
     try {roots=await rewardRootReadback(read,block);} catch {roots={unavailable:true};}
+    verifyV3Read(block,status,roots);
     try {
     rewards=await Promise.all(nodes.initialNodes.map(async (n,index)=>{
       const body={scAddress:staking,funcName:"getRewardAddress",args:[n.pubkey],value:"0",shouldBeSynced:true,sameScState:true};
@@ -149,6 +162,18 @@ async function main() {
     checkFresh(selected,genesis,nodes,direct,delegated,rewards);
     return {direct,delegated,rewards,block,status,selected,rootProof:roots};
   }
+  if(v3Activation){
+    const receipt=await approveFinalizedV3Start(()=>poll(async()=>{
+      const rows=await Promise.all(shards.map(async shard=>{
+        const {block,status}=await readProjectionBlock(read,shard,0);
+        const rootProof=await projectionRootReadback(read,block,sleep);
+        return {block,status,rootProof};
+      }));
+      return {rows,floor:rpc("v3-floor",{rows,config:v3Activation})};
+    }),left,segment.planning_seconds);
+    v3Floor=receipt.floor;
+    emit({kind:"sp218-v3-floor",manifest_sha256:sha(rawManifest),rows:receipt.rows});
+  }
   const stakeBefore=await stakeEvidence("before-funding");
   let pending={};
   const measuredReadRefusals=new Set();
@@ -166,6 +191,7 @@ async function main() {
       let stage="root-proof";
       try {
         const rootProof=await projectionRootReadback(read,block,sleep);
+        verifyV3Read(block,status,rootProof);
         stage="read-request";
         const request=rpc("read",{spec,block_hash:block.hash});
         stage="native-read";

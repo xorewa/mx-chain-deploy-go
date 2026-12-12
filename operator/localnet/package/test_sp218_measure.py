@@ -146,6 +146,8 @@ class MeasurementEntryTest(unittest.TestCase):
         for invalid in ("B", "invented", "restart-same", "restart-cross", "restart-relay"):
             with self.subTest(segment=invalid), self.assertRaises(ValueError):
                 measure.measurement_segment(invalid)
+        with self.assertRaisesRegex(ValueError, "^unknown ordinary measurement segment$"):
+            measure.measurement_segment("allsft-roles-finalized-v3")
 
     def test_ordinary_timing_records_each_observed_step(self):
         rows, arrivals, inner = transcript()
