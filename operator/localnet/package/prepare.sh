@@ -29,6 +29,10 @@ case "${DRWA_ORDINARY_TRANSACTIONS:-0}" in
  *) echo 'invalid ordinary transaction selector' >&2; exit 2 ;;
 esac
 here=$(cd "$(dirname "$0")" && pwd)
+if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
+ [[ "${DRWA_ORDINARY_TRANSACTIONS:-0}" == 1 && -z "${DRWA_SP2_13_PROCEDURES:-}" ]]
+ printf '%s' "$DRWA_SP218_SEGMENT" | python3 -I -B -c 'import json,sys; name=sys.stdin.read(); data=json.loads(__import__("subprocess").check_output([sys.executable,"-I","-B",sys.argv[1],"segments"])); assert name in data' "$here/lifecycle/sp218_observations.py"
+fi
 deploy=$(git -C "$here" rev-parse --show-toplevel)
 node_repo=$(realpath -e "$2"); proxy_repo=$(realpath -e "$3"); material_repo=$(realpath -e "$5")
 proxy_commit=$4; material_commit=$6
@@ -73,6 +77,9 @@ grep -Fx "replace github.com/multiversx/mx-chain-proxy-go => github.com/xorewa/m
 (cd "$a/pinned/node-source"; go build -o "$a/pinned/components/synthetic-material-tool" "$a/material-source/scripts/drwa-live-material/main.go")
 # Do all builds before generating the genesis clock.
 cp "$here/templates/monitor."{py,sh} "$a/"
+if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
+ cp "$here/templates/sp218-monitor.sh" "$a/monitor.sh"
+fi
 case "${DRWA_LIFECYCLE_PROOF:-0}" in
  0) ;;
  1) bash "$here/lifecycle/build-runner.sh" "$a" "$material_repo" "$material_commit" ;;
@@ -104,6 +111,9 @@ done
 cp -a "$a/pinned/native-vm" "$pkg/native-vm"
 cfg="$pkg/node/config"
 python3 "$here/configure.py" "$cfg"
+if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
+ python3 -I -B "$here/lifecycle/sp218_observations.py" configure-guardian "$cfg"
+fi
 python3 "$here/make-synthetic-inputs.py" "$cfg"
 python3 "$here/make-ceb-inputs.py" "$cfg"
 cp "$a/pinned/components/synthetic-material-tool" "$pkg/synthetic-material-tool"

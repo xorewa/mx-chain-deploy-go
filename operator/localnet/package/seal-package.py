@@ -57,6 +57,19 @@ if sp2_13=='op10':
   raise ValueError('OP-10 monitor differs from selected source')
 elif sp2_13 and (mode!='ordinary' or not (assembly/'ordinary-runtime.sha256').is_file()):
  raise ValueError('SP2-13 procedures are sealed only with the ordinary runtime')
+sp218_name=os.environ.get('DRWA_SP218_SEGMENT','')
+sp218=None
+if sp218_name:
+ if sp2_13 or mode!='ordinary' or not (assembly/'sp218-session.py').is_file() or not (assembly/'ordinary-runtime.sha256').is_file():
+  raise ValueError('SP2-18 segment needs its sealed ordinary runtime only')
+ sys.path.insert(0,str(Path(__file__).resolve().parent/'lifecycle'))
+ from sp218_observations import segment
+ sp218=segment(sp218_name)
+ runtime={name:sha for sha,name in (line.split('  ',1) for line in (assembly/'ordinary-runtime.sha256').read_text().splitlines() if '  ' in line)}
+ prefix='ordinary-runner-source/packages/multiversx-execution-driver/'
+ for entry in ['sp218-session.py','sp218_restart.py',prefix+'sp218-canonical.mjs',prefix+'sp218-runner.mjs',prefix+'sp218-runner-core.mjs',prefix+'sp218-pair-keys.mjs',prefix+'sp218_observations.py']:
+  if not (assembly/entry).is_file() or runtime.get(entry)!=hashlib.sha256((assembly/entry).read_bytes()).hexdigest():
+   raise ValueError('SP2-18 runtime member is not sealed: '+entry)
 qualification=None
 if mode == QUALIFICATION:
  qualification=json.loads((assembly/'pinned/node-build-selection.json').read_text())
@@ -150,6 +163,16 @@ elif SP2_13_PROCEDURES[sp2_13] is not None:
   manifest['sp2_13_op05_roles']=[list(role) for role in SP2_13_OP05_PARTS[op05_part]]
  else:
   manifest['sp2_13_composed_bounds']=dict(SP2_13_COMPOSED_BOUNDS)
+if sp218 is not None:
+ if 'ordinary_runtime_sha256' not in manifest: raise ValueError('SP2-18 ordinary runtime missing')
+ shutil.copy2(src/'sp218_launch.py',operator/'sp218_launch.py')
+ launcher=operator/'sp218_launch.py'
+ manifest['sp218_launcher']={'sha256':digest(launcher),'bytes':launcher.stat().st_size}
+ manifest['sp218_observation_segment']=sp218['name']
+ manifest['sp218_observation_seconds']=sp218['seconds']
+ if sp218['op05_part']:
+  manifest['sp2_13_bounds']=dict(SP2_13_BOUNDS)
+  manifest['sp2_13_op05_roles']=[list(role) for role in (SP2_13_OP05_PARTS['1'][:2] if sp218['op05_part']==3 else SP2_13_OP05_PARTS[str(sp218['op05_part'])])]
 manifest_path.write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n')
 print('Native package identity:',native)
 print('Manifest SHA-256:',digest(manifest_path))

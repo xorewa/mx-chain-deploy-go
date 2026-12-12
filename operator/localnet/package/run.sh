@@ -6,6 +6,16 @@ umask 077
 here=$(cd "$(dirname "$0")" && pwd)
 mode=$1; a=$(realpath -e "$2"); work=$(realpath -m "$3")
 m="$a/manifest.json"
+
+# SP2-18 uses the separately admitted pair entry point.
+python3 -I -B - "$m" <<'PYPAIR'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as manifest_file:
+    manifest = json.load(manifest_file)
+if {"sp218_observation_segment", "sp218_observation_seconds", "sp218_launcher"} & manifest.keys():
+    raise SystemExit("SP2-18 requires upstream-reference.py pair with exact admissions for both arms")
+PYPAIR
 # A staged seal is explicitly unadmitted until its separate actual-clock
 # completion check. The frozen session start guard remains unchanged.
 PYTHONDONTWRITEBYTECODE=1 python3 "$here/staged-window.py" require-complete "$a"

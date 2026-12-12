@@ -598,8 +598,8 @@ github.com/xorewa/mx-chain-go v0.0.0-20261104070344-9e22a9f8a362 h1:j4NA+OLflC5C
 github.com/xorewa/mx-chain-go v0.0.0-20261104070344-9e22a9f8a362/go.mod h1:U2vJYsZ1PVlDphn8VAaa5j7JMFzl98Pon43MLlKH9oc=
 github.com/xorewa/mx-chain-go v0.0.0-20261122200907-42c386daa562 h1:mKqnkIR+jYjpPJv8o3Jnzpsu8zGgV+g8/+Fs3HXa1IA=
 github.com/xorewa/mx-chain-go v0.0.0-20261122200907-42c386daa562/go.mod h1:CLCoErhKNBDJvHR2MsRpJkaKrWq7nocTT3wpqN+ZEF4=
-github.com/xorewa/mx-chain-go v0.0.0-20261207063541-286d0e659096 h1:Ssf7eHAOM7Bm4SPkSPobaVoOI52r8BkW+h1sEYIzT8A=
-github.com/xorewa/mx-chain-go v0.0.0-20261207063541-286d0e659096/go.mod h1:TV2QyTv7sNdXYqB1jBPgIVzPFltz9h3WP56rtX7frt0=
+github.com/xorewa/mx-chain-go v0.0.0-20261211212748-0e33785e154c h1:LxWaxAlY/37zrGGG2mxo9JwyMx66iOc1AG8NL6mxccM=
+github.com/xorewa/mx-chain-go v0.0.0-20261211212748-0e33785e154c/go.mod h1:TV2QyTv7sNdXYqB1jBPgIVzPFltz9h3WP56rtX7frt0=
 github.com/xorewa/mx-chain-proxy-go v0.0.0-20261204104343-77e21eb598b1 h1:63w+fYZUSAVCkOyHYzQ8NUWcFogGiO1Y98sqWSontGc=
 github.com/xorewa/mx-chain-proxy-go v0.0.0-20261204104343-77e21eb598b1/go.mod h1:QaGmRj4bodqrTAgL0zNV7RIlZp0Xh913KE2CI+RxXrs=
 github.com/xorewa/mx-chain-vm-common-go v0.0.0-20261130171718-f15e7a9fce70 h1:8x+Vz+xNuki97gWgvZTVDUJQAnK2gbjGxDOlvKwZ3L4=

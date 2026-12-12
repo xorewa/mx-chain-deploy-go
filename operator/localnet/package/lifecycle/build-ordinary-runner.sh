@@ -18,17 +18,31 @@ git -C "$repo" archive "$commit" | python3 "$here/../verify-archive.py" "$runner
  pnpm --filter @rwa-platform/multiversx-execution-driver build
 )
 driver="$runner/packages/multiversx-execution-driver"
-cp "$here/"ordinary-{esdt,balance,observation,canonical,assert,composed,composed-core}.mjs "$driver/"
+if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
+ cp "$here/"ordinary-{esdt,balance,observation,canonical,assert}.mjs "$driver/"
+ cp "$here/"sp218-{runner,runner-core,pair-keys,canonical}.mjs "$here/sp218_observations.py" "$driver/"
+else
+ cp "$here/"ordinary-{esdt,balance,observation,canonical,assert,composed,composed-core}.mjs "$driver/"
+fi
 realpath "$(command -v node)" > "$assembly/ordinary-runner-node.txt"
 cp "$here/run-ordinary.sh" "$assembly/run-ordinary.sh"
 cp "$here/ordinary-runtime-inventory.py" "$assembly/ordinary-runtime-inventory.py"
 # SP2-13 OP-05 and composed-fault procedures, sealed with the ordinary runtime; run only after admission.
-cp "$here/role_restart.py" "$here/restart_procedure.py" "$here/composed_fault.py" "$assembly/"
+if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
+ cp "$here/role_restart.py" "$here/restart_procedure.py" "$here/sp218-session.py" "$here/sp218_restart.py" "$assembly/"
+else
+ cp "$here/role_restart.py" "$here/restart_procedure.py" "$here/composed_fault.py" "$assembly/"
+fi
 python3 -I -B "$assembly/ordinary-runtime-inventory.py" create "$assembly"
 (
  cd "$assembly"
  sha256sum run-ordinary.sh ordinary-runner-node.txt ordinary-runtime-inventory.py ordinary-runtime-inventory.json \
-   role_restart.py restart_procedure.py composed_fault.py
+   role_restart.py restart_procedure.py
+ if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
+  sha256sum sp218-session.py sp218_restart.py
+ else
+  sha256sum composed_fault.py
+ fi
  sha256sum "$(<ordinary-runner-node.txt)"
  find ordinary-runner-source -type f -print0 | sort -z | xargs -0 sha256sum
 ) > "$assembly/ordinary-runtime.sha256"

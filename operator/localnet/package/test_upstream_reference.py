@@ -1,0 +1,255 @@
+import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import sys
+import subprocess
+import time
+
+HERE=Path(__file__).resolve().parent
+sys.path.insert(0,str(HERE/'lifecycle'))
+import sp218_observations as obs
+from role_restart import RestartRefused, LinuxProcesses
+from sp218_restart import NativeReferenceRestarter, wait_native_health, stop_native_wrappers
+
+spec=importlib.util.spec_from_file_location('reference',HERE/'upstream-reference.py')
+ref=importlib.util.module_from_spec(spec);spec.loader.exec_module(ref)
+
+
+class ReferenceTests(unittest.TestCase):
+    def test_native_health_requires_twenty_rounds_and_nonces_on_every_shard(self):
+        first = {str(shard): {"round": 10, "nonce": 9} for shard in (0, 1, 2, 4294967295)}
+        after = {str(shard): {"round": 30, "nonce": 29} for shard in (0, 1, 2, 4294967295)}
+        lag = copy.deepcopy(after); lag["2"]["nonce"] -= 1
+        samples = iter([first, lag, after])
+        pauses = []
+        wait_native_health(lambda: next(samples), clock=lambda: 0, sleep=pauses.append)
+        self.assertEqual(pauses, [6])
+        times = iter([0, 180])
+        samples = iter([first, lag])
+        with self.assertRaisesRegex(ValueError, "20 rounds"):
+            wait_native_health(lambda: next(samples), clock=lambda: next(times), sleep=lambda _: None)
+        with self.assertRaisesRegex(ValueError, "shard roster"):
+            wait_native_health(lambda: {"0": first["0"]})
+
+    def test_shutdown_signals_verified_child_without_arming_wrapper_kill_after(self):
+        code = ("import signal,time; got=[]; signal.signal(signal.SIGINT,lambda *a:got.append(1));"
+                "print('ready',flush=True);\nwhile not got: time.sleep(.05)\n"
+                "time.sleep(6); print('closed',flush=True)")
+        argv = [sys.executable, "-c", code]
+        with tempfile.TemporaryDirectory() as tmp:
+            start = time.monotonic()
+            with subprocess.Popen(["/usr/bin/timeout", "--signal=INT", "--kill-after=5s", "600s", *argv],
+                                  cwd=tmp, stdout=subprocess.PIPE) as p:
+                self.assertEqual(p.stdout.readline(), b"ready\n")
+                self.assertTrue(stop_native_wrappers([(p, argv, tmp)], start))
+                self.assertEqual(p.returncode, 0)
+                self.assertEqual(p.stdout.read(), b"closed\n")
+
+    def test_shutdown_refuses_mismatched_child_and_never_credits_fallback(self):
+        code = "import time; print('ready',flush=True); time.sleep(60)"
+        argv = [sys.executable, "-c", code]
+        with tempfile.TemporaryDirectory() as tmp:
+            start = time.monotonic()
+            with subprocess.Popen(["/usr/bin/timeout", "--signal=INT", "--kill-after=5s", "600s", *argv],
+                                  cwd=tmp, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+                self.assertEqual(p.stdout.readline(), b"ready\n")
+                self.assertFalse(stop_native_wrappers([(p, [sys.executable, "-c", "different"], tmp)], start))
+                self.assertNotEqual(p.returncode, 0)
+
+    def test_binary_identity_requires_clean_exact_vcs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary=Path(tmp)/'node';binary.write_bytes(b'nonexecutable fixture')
+            module=ref.BINARIES['node/node'][1]
+            info=f'node: go1.26.11\n\tpath\t{module}\n\tbuild\tvcs=git\n\tbuild\tvcs.revision={ref.NODE[0]}\n\tbuild\tvcs.modified=false\n\tbuild\t-trimpath=true'
+            with patch.object(ref,'output',return_value=info):
+                self.assertEqual(ref.binary_identity(binary,module,ref.NODE[0]),ref.record(binary))
+            for wrong in ('',info.replace(ref.NODE[0],'a'*40),info.replace('false','true'),
+                          info.replace(module,'other'),info+'\n\tbuild\t-tags=drwa_d16_qualification',
+                          info.replace('vcs.revision=','unknown=')):
+                with self.subTest(wrong=wrong[:20]),patch.object(ref,'output',return_value=wrong),self.assertRaises(ValueError):
+                    ref.binary_identity(binary,module,ref.NODE[0])
+
+    def test_exact_pinned_tree_and_clean_checkout(self):
+        for values in [(ref.NODE[0],ref.NODE[1],''),('a'*40,ref.NODE[1],''),(ref.NODE[0],'b'*40,''),
+                       (ref.NODE[0],ref.NODE[1],' M config')]:
+            with patch.object(ref,'output',side_effect=values):
+                if values==(ref.NODE[0],ref.NODE[1],''): ref.pinned(Path('/unused'),ref.NODE)
+                else:
+                    with self.assertRaises(ValueError): ref.pinned(Path('/unused'),ref.NODE)
+
+    def test_config_projection_is_narrow_and_native_origin_is_not_a_candidate_copy(self):
+        rel='node/config/config_observer.toml'
+        raw=b'[GeneralSettings]\n    ChainID = "local-testnet"\n'
+        suffix=b'\n[[GeneralSettings.DRWAInitialProgrammeInputs]]\nPath = "sealed"\nSHA256 = "a"\n[GeneralSettings.DRWADeploymentIdentity]\nPath = "sealed"\n'
+        self.assertEqual(ref.config_value(rel,raw),ref.config_value(rel,raw+suffix,True))
+        self.assertNotEqual(ref.config_value(rel,raw),ref.config_value(rel,raw.replace(b'local-testnet',b'another')+suffix,True))
+        for changed in (raw,raw+suffix+b'OrdinaryOption = false\n',raw+suffix+b'[Other]\n'):
+            with self.assertRaises(ValueError):ref.native_projection(rel,changed)
+        gas='node/config/gasSchedules/gasScheduleV9.toml'
+        self.assertEqual(ref.config_value(gas,b'[Base]\nCost=1\n'),
+                         ref.config_value(gas,b'[Base]\nCost=1\n[DRWACarrierCost]\nCost=2\n',True))
+        with self.assertRaises(ValueError):ref.native_projection(gas,b'[DRWACarrierCost]\nCost=2\n[Other]\nCost=3\n')
+
+    def test_input_identity_requires_same_native_files_genesis_vm_and_proxy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);rroot=root/'r';croot=root/'c'
+            def put(root,rel,body):
+                f=root/rel;f.parent.mkdir(parents=True,exist_ok=True);f.write_bytes(body)
+            for rel in ref.GENESIS:
+                for where in (rroot,croot):put(where,rel,b'{}' if rel.endswith('.json') else b'fixture')
+            for where in (rroot,croot):put(where,'native-vm/library.so',b'fixture VM')
+            role_config = "[GeneralSettings]\n    SetGuardianEpochsDelay = 2\n    ChainParametersByEpoch = [\n"
+            for epoch,duration,rounds in obs.EPOCH_SCHEDULE:
+                role_config += f"        {{ EnableEpoch = {epoch}, RoundDuration = {duration}, RoundsPerEpoch = {rounds} }},\n"
+            role_config += "    ]\n"
+            suffix=b"\n[[GeneralSettings.DRWAInitialProgrammeInputs]]\nPath = \"sealed\"\n[GeneralSettings.DRWADeploymentIdentity]\nPath = \"sealed\"\n"
+            for where in (rroot,croot):
+                for role in ("observer","validator"):
+                    put(where,"node/config/config_"+role+".toml",role_config.encode()+(suffix if where==croot else b""))
+                obs.configure_guardian_delay(where/"node/config")
+            for rel in ('initial-programme.bin','deployment-identity.bin','drwa-synthetic-inputs.json','drwa.toml',
+                        'profile.json','drwa-startup-record.json'):
+                put(croot,'node/config/'+rel,b'candidate only')
+            put(croot,'node/config/release.json',ref.json_bytes({'native_source':{'proxy':{'commit':ref.PROXY[0],'tree':ref.PROXY[1]}}}))
+            def manifest(root):
+                return {'members':{str(p.relative_to(root)):ref.record(p) for p in root.rglob('*') if p.is_file()},
+                        'sp218_observation_segment':'ac-supply','clock':{'genesis_start':1},'ordinary_runtime_sha256':'b'*64}
+            def compare():return ref.input_identity(manifest(rroot),manifest(croot),rroot,croot)
+            self.assertEqual(len(compare()),64)
+            for rel,content in ((ref.GENESIS[0],b'{"different":true}'),(ref.GENESIS[2],b'other wallet'),
+                                ('native-vm/library.so',b'other VM'),('node/config/unselected.toml',b'extra = 1'),
+                                ('node/config/config_observer.toml',role_config.encode()+suffix),
+                                ('node/config/config_validator.toml',role_config.encode()+suffix)):
+                f=croot/rel;old=f.read_bytes() if f.exists() else None
+                put(croot,rel,content)
+                with self.subTest(rel=rel),self.assertRaises(ValueError):compare()
+                if old is None:f.unlink()
+                else:f.write_bytes(old)
+            put(croot,'node/config/release.json',ref.json_bytes({'native_source':{'proxy':{'commit':'a'*40,'tree':ref.PROXY[1]}}}))
+            with self.assertRaises(ValueError):compare()
+
+    def test_admission_exact_and_not_ambiguous(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'ADMIT.txt';sha='a'*64;native='b'*64
+            text=f'manifest_sha256={sha}\nnative_identity={native}\nadmitted_by=coordinator\nbasis=review\n'
+            man={'native_package_identity':{'sha256':native}}
+            p.write_text(text);ref.admitted(p,man,sha)
+            for bad in (text.replace(sha,'c'*64),text.replace(native,'c'*64),text.replace('basis=review','basis='),
+                        text+'manifest_sha256='+sha+'\n',text.replace('admitted_by=coordinator\n','')):
+                p.write_text(bad)
+                with self.assertRaises(ValueError):ref.admitted(p,man,sha)
+
+    def test_reference_route_refuses_drwa_config_even_with_valid_member_hash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=root/'config.toml';f.write_text('[GeneralSettings]\nChainID = "local-testnet"\n')
+            ref.native_members_only(root,{'config.toml':ref.record(f)})
+            for text in ('[GeneralSettings.DRWADeploymentIdentity]\nPath = "other"\n',
+                         '[[GeneralSettings.DRWAInitialProgrammeInputs]]\n',
+                         'DRWAEnabled = true\n','[DRWACarrierCost]\n'):
+                f.write_text('[GeneralSettings]\n'+text)
+                with self.subTest(text=text),self.assertRaises(ValueError):
+                    ref.native_members_only(root,{'config.toml':ref.record(f)})
+            for name in ('node/config/drwa.toml','node/config/initial-programme.bin','node/config/profile.json',
+                         'node/config/deployment-identity.bin','node/config/release.json'):
+                with self.subTest(name=name),self.assertRaises(ValueError):
+                    ref.native_members_only(root,{name:{}})
+
+    def test_reference_namespace_has_no_writable_package_config_or_startup_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);assembly=root/'assembly';work=root/'work';work.mkdir()
+            lib=assembly/'package/native-vm/module/library.so';lib.parent.mkdir(parents=True);lib.touch()
+            cmd=ref.launch_command(assembly,'a'*64,work,root/'ADMIT',root/'node',root/'proxy')
+            self.assertEqual(cmd[0],'/usr/bin/bwrap')
+            self.assertIn('--unshare-all',cmd);self.assertIn('--clearenv',cmd)
+            self.assertIn('--cap-drop',cmd);self.assertIn('--die-with-parent',cmd)
+            self.assertNotIn('--drwa-startup-record',cmd)
+            binds=[cmd[i+2] for i,v in enumerate(cmd) if v=='--bind']
+            self.assertEqual(binds,[str(work),*[str(assembly/'package'/x) for x in
+                                              ('node_working_dirs','seednode/logs','proxy/logs')]])
+            self.assertIn(str(root/'ADMIT'),cmd)
+
+    def test_native_restart_uses_same_config_no_drwa_operand(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);wd=root/'node_working_dirs/observer0';wd.mkdir(parents=True)
+            binary=root/'node/node';config=root/'node/config/config_observer.toml';config.parent.mkdir(parents=True)
+            binary.write_bytes(b'fixture node');config.write_bytes(b'fixture native config')
+            argv=['./node','-working-directory',str(wd),'-config',str(config),'-rest-api-interface','127.0.0.1:10000']
+            man={'schema':ref.SCHEMA,'node':{'commit':ref.NODE[0],'tree':ref.NODE[1]},'package_root':str(root),
+                 'roles':[{'id':'observer0','cwd':str(root/'node'),'argv':argv}],
+                 'members':{'node/node':ref.record(binary),'node/config/config_observer.toml':ref.record(config)}}
+            obj=object.__new__(NativeReferenceRestarter);obj.manifest=man;obj.processes=LinuxProcesses()
+            actual=obj.static('observer0');self.assertEqual(actual['new_argv'],argv)
+            self.assertEqual(actual['replaced_operands'],[]);self.assertEqual(actual['database'],str(wd/'db/local-testnet'))
+            for bad in ({**man,'schema':ref.CANDIDATE},{**man,'node':{'commit':'a'*40,'tree':ref.NODE[1]}}):
+                obj.manifest=bad
+                with self.assertRaises(RestartRefused):obj.static('observer0')
+            obj.manifest=man;config.write_bytes(b'changed')
+            with self.assertRaises(RestartRefused):obj.static('observer0')
+
+    def test_actual_runtime_modes_require_every_bound_role_and_clean_exit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work=Path(tmp);(work/'reference').mkdir();(work/'candidate/out').mkdir(parents=True)
+            root=Path(tmp)/'package';role={'id':'observer0','cwd':str(root/'node'),
+                 'argv':['./node','-working-directory',str(root/'node_working_dirs/observer0'),
+                         '-config',str(root/'node/config/config_observer.toml')]}
+            r={'package_root':str(root),'clock':{'operator_window':[10,20]},'roles':[role],
+               'members':{'node/node':{'sha256':'b'*64},'node/config/config_observer.toml':{'sha256':'c'*64}}}
+            c={**r,'operator_env':{'NATIVE_DRWA_STARTUP_RECORD':'d'*64+':1:record'}}
+            rr={'schema':'sp218-native-result-v1','manifest_sha256':'a'*64,'mode':'upstream','interfaces':['lo'],
+                'exits':[0]*14,'elapsed_seconds':50,'started_unix':15,
+                'roles':{'observer0':{'pid':123,'argv':role['argv'],'cwd':role['cwd'],
+                                      'binary_sha256':'b'*64,'config_sha256':'c'*64}}}
+            cr={'interfaces':['lo'],'start_inside_window':True,'operator_window':[10,20],'start_began_unix':15,
+                'results':[{'name':v,'exit':0} for v in ('preflight','gascheck','start','health','status','sp218','shutdown')]}
+            publisher={'issued':{'observer0':{'grant':{'role':'observer0','chain_id':'local-testnet',
+                        'startup_record_sha256':'d'*64,'backing_path':str(root/'node_working_dirs/observer0/db/local-testnet')}}}}
+            files=[work/'reference/RESULT.json',work/'candidate/out/RESULT.json',work/'candidate/out/PUBLISHER.json']
+            values=[rr,cr,publisher]
+            def write(values):
+                for target,value in zip(files,values):target.write_bytes(ref.json_bytes(value))
+            write(values);ref.verify_runtime_pair(r,c,'a'*64,work)
+            for index,key,value in ((0,'mode','candidate'),(0,'interfaces',['lo','eth0']),(0,'exits',[0]),
+                                    (0,'roles',{}),(0,'started_unix',21),(0,'elapsed_seconds',601),
+                                    (1,'interfaces',[]),(1,'start_inside_window',False),(1,'results',[]),(2,'issued',{})):
+                changed=copy.deepcopy(values);changed[index][key]=value;write(changed)
+                with self.subTest(index=index,key=key),self.assertRaises(ValueError):
+                    ref.verify_runtime_pair(r,c,'a'*64,work)
+            changed=copy.deepcopy(values);changed[0]['roles']['observer0']['config_sha256']='e'*64;write(changed)
+            with self.assertRaises(ValueError):ref.verify_runtime_pair(r,c,'a'*64,work)
+            changed=copy.deepcopy(values);changed[2]['issued']['observer0']['grant']['startup_record_sha256']='e'*64;write(changed)
+            with self.assertRaises(ValueError):ref.verify_runtime_pair(r,c,'a'*64,work)
+
+    def test_pair_exact_reference_binding_and_each_observed_field(self):
+        candidate={'schema':ref.CANDIDATE,'node':{'commit':'a'*40},'sp218_observation_segment':'ac-supply',
+                   'clock':{'genesis_start':1},'ordinary_runtime_sha256':'b'*64}
+        craw=ref.json_bytes(candidate)
+        reference={**candidate,'schema':ref.SCHEMA,'node':{'commit':ref.NODE[0],'tree':ref.NODE[1]},
+                   'matched_input_sha256':'c'*64,'candidate_manifest_sha256':hashlib.sha256(craw).hexdigest()}
+        result={'segment':'ac-supply','wallets':['address'],'network':{'erd_chain_id':'local-testnet'},
+                'funding':[{'request':'signed','history':{'fee':'1'},'receipt_commitments':['a']}],
+                'results':[{'request':'signed','history':{'fee':'1'},'ordered_results':[],'ordered_logs':[],
+                            'receipt_commitments':['a'],'before':{'balance':'2'},'after':{'balance':'1'}}]}
+        with patch.object(obs,'verify_segment_transcript',side_effect=[result,result]):
+            self.assertTrue(obs.verify_segment_pair([],[],ref.json_bytes(reference),craw,None))
+        for key,value in [('schema',ref.CANDIDATE),('node',{'commit':ref.NODE[0],'tree':'d'*40}),
+                          ('candidate_manifest_sha256','a'*64),('matched_input_sha256',None),
+                          ('clock',{}),('ordinary_runtime_sha256','a'*64),('sp218_observation_segment','restart-same')]:
+            changed={**reference,key:value}
+            with self.subTest(key=key),self.assertRaises(obs.ObservationFailure):
+                obs.verify_segment_pair([],[],ref.json_bytes(changed),craw,None)
+        for key in result:
+            different=copy.deepcopy(result);different[key]=None
+            with self.subTest(key=key),patch.object(obs,'verify_segment_transcript',side_effect=[result,different]),self.assertRaisesRegex(obs.ObservationFailure,key):
+                obs.verify_segment_pair([],[],ref.json_bytes(reference),craw,None)
+        for key in result['results'][0]:
+            different=copy.deepcopy(result);different['results'][0][key]=None
+            with self.subTest(key=key),patch.object(obs,'verify_segment_transcript',side_effect=[result,different]),self.assertRaises(obs.ObservationFailure):
+                obs.verify_segment_pair([],[],ref.json_bytes(reference),craw,None)
+
+
+if __name__=='__main__': unittest.main()
