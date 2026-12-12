@@ -40,6 +40,8 @@ def run(assembly, manifest_hash, evidence):
     spec=importlib.util.spec_from_file_location('sp218_observations',driver/'sp218_observations.py')
     predicates=importlib.util.module_from_spec(spec);spec.loader.exec_module(predicates)
     selected=predicates.segment(manifest['sp218_observation_segment'])
+    if any(step['id']==predicates.IMMEDIATE_GUARDIAN for step in selected['steps']):
+        predicates.guardian_verifier_path(assembly, manifest)
     role_parts={1:[[0,'observer'],[0,'validator'],[1,'observer'],[1,'validator']],
                 2:[[2,'observer'],[2,'validator'],['metachain','observer'],['metachain','validator']],
                 3:[[0,'observer'],[0,'validator']]}

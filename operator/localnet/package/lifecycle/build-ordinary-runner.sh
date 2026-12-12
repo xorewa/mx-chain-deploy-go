@@ -21,6 +21,9 @@ driver="$runner/packages/multiversx-execution-driver"
 if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
  cp "$here/"ordinary-{esdt,balance,observation,canonical,assert}.mjs "$driver/"
  cp "$here/"sp218-{runner,runner-core,pair-keys,canonical}.mjs "$here/sp218_observations.py" "$driver/"
+ if [[ "$DRWA_SP218_SEGMENT" == guardian-active ]]; then
+  (cd "$assembly/deploy-source"; go build -o "$driver/sp218-guardian-proof" ./operator/localnet/package/lifecycle/guardianproof)
+ fi
 else
  cp "$here/"ordinary-{esdt,balance,observation,canonical,assert,composed,composed-core}.mjs "$driver/"
 fi

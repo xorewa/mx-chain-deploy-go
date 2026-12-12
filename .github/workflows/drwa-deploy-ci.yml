@@ -116,6 +116,17 @@ jobs:
             cd "$DRWA_DERIVATION_NODE_DIR"
             go test -count=1 -p=2 "$1/derivation/main.go" "$1/derivation/main_test.go"
           ' -- "$package"
+      - name: Offline native guardian proof unit tests (normal and race)
+        env:
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+        run: |
+          set -euo pipefail
+          unshare --user --map-current-user --net -- bash -euo pipefail -c '
+            package=./operator/localnet/package/lifecycle/guardianproof
+            go test -count=1 -p=2 "$package"
+            go test -count=1 -p=2 -race "$package"
+          '
       - name: Supplemental public owning-loader receipt tests (normal and race)
         env:
           GOPROXY: 'off'

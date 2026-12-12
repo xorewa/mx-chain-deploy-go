@@ -58,11 +58,13 @@ func (b *genesisBootstrap) NodesConfig() nodesCoordinator.NodesCoordinatorRegist
 func (b *genesisBootstrap) IsInterfaceNil() bool                                          { return b == nil }
 
 type selectedProfile struct {
-	Limits        drwa.InitialProgrammeLimits `json:"initial_programme_limits"`
-	ActionClasses []config.DRWAActionClass    `json:"action_classes"`
+	Limits                 drwa.InitialProgrammeLimits `json:"initial_programme_limits"`
+	ActionClasses          []config.DRWAActionClass    `json:"action_classes"`
+	InitialProgrammeSHA256 string                      `json:"initial_programme_g6_sha256"`
+	digest                 [sha256.Size]byte
 }
 
-func readProfile(path string) (selectedProfile, error) {
+func readProfile(path string, programmeDigest [sha256.Size]byte) (selectedProfile, error) {
 	var selected selectedProfile
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -77,6 +79,10 @@ func readProfile(path string) (selectedProfile, error) {
 	if len(selected.ActionClasses) != 1 || selected.ActionClasses[0] != (config.DRWAActionClass{Name: "RETIRE_PROGRAM", SubjectKind: 1, TokenAffecting: true}) {
 		return selected, fmt.Errorf("synthetic Q6 class missing or differs")
 	}
+	if selected.InitialProgrammeSHA256 != hex.EncodeToString(programmeDigest[:]) {
+		return selectedProfile{}, fmt.Errorf("profile G6 digest differs")
+	}
+	selected.digest = sha256.Sum256(raw)
 	return selected, nil
 }
 
@@ -86,6 +92,9 @@ func main() {
 	}
 	cfgdir, work := os.Args[1], os.Args[2]
 	p := func(s string) string { return filepath.Join(cfgdir, s) }
+	prog := must(os.ReadFile(p("initial-programme.bin")))
+	pin := sha256.Sum256(prog)
+	selected := must(readProfile(p("profile.json"), pin))
 	c := must(common.LoadMainConfig(p("config_validator.toml")))
 	e := must(common.LoadEpochConfig(p("enableEpochs.toml")))
 	r := must(common.LoadRoundConfig(p("enableRounds.toml")))
@@ -133,15 +142,11 @@ func main() {
 	historyf := must(hist.NewHistoryRepositoryFactory(&hist.ArgsHistoryRepositoryFactory{SelfShardID: coord.SelfId(), Config: c.DbLookupExtensions, Hasher: co.Hasher(), Marshalizer: co.InternalMarshalizer(), Store: data.StorageService(), Uint64ByteSliceConverter: co.Uint64ByteSliceConverter(), DataPool: data.Datapool()}))
 	history := must(historyf.Create())
 	logs := must(tl.NewTxLogProcessor(tl.ArgTxLogProcessor{Storer: must(data.StorageService().GetStorer(dataRetriever.TxLogsUnit)), Marshalizer: co.InternalMarshalizer(), SaveInStorageEnabled: c.LogsAndEvents.SaveInStorageEnabled || c.DbLookupExtensions.Enabled}))
-	selected := must(readProfile(p("profile.json")))
 	limits := &selected.Limits
 
-	prog := must(os.ReadFile(p("initial-programme.bin")))
-	pin := sha256.Sum256(prog)
 	evidence := must(drwa.DecodeInitialProgrammeEvidence(prog, p("initial-programme.bin"), hex.EncodeToString(pin[:]), limits, co.InternalMarshalizer(), co.Hasher()))
-	profile := sha256.Sum256(must(os.ReadFile(p("profile.json"))))
 	release := sha256.Sum256(must(os.ReadFile(p("release.json"))))
-	minimum := &config.DRWAMinimumGenesis{ProfileDigest: profile, ReleaseDigest: release, MaxEverTokens: 64, RegistryProofBytes: 1048576, ActionClasses: selected.ActionClasses}
+	minimum := &config.DRWAMinimumGenesis{ProfileDigest: selected.digest, ReleaseDigest: release, MaxEverTokens: 64, RegistryProofBytes: 1048576, ActionClasses: selected.ActionClasses}
 	arg := gp.ArgsGenesisBlockCreator{DRWAInitialProgrammes: []drwa.InitialProgrammeEvidence{evidence}, DRWAInitialProgrammeLimits: limits, DRWAMinimumGenesis: minimum, GenesisTime: uint64(co.GenesisNodesSetup().GetStartTime()), StartEpochNum: c.EpochStartConfig.GenesisEpoch, GenesisEpoch: c.EpochStartConfig.GenesisEpoch, Data: data, Core: co, Accounts: state.AccountsAdapter(), AccountsProposal: state.AccountsAdapterProposal(), ValidatorAccounts: state.PeerAccounts(), InitialNodesSetup: co.GenesisNodesSetup(), Economics: co.EconomicsData(), ShardCoordinator: coord, AccountsParser: accounts, SmartContractParser: contracts, GasSchedule: gas, TxLogsProcessor: logs, VirtualMachineConfig: c.VirtualMachine.Execution, HardForkConfig: c.Hardfork, TrieStorageManagers: state.TrieStorageManagers(), SystemSCConfig: *sys, RoundConfig: *r, EpochConfig: *e, FeeSettings: econ.FeeSettings, HeaderVersionConfigs: c.Versions, TxCacheSelectionConfig: c.TxCacheSelection, BlockSignKeyGen: crypto.BlockSignKeyGen(), HistoryRepository: history, TxExecutionOrderHandler: ordering.NewOrderedCollection(), GenesisString: c.GeneralSettings.GenesisString}
 	creator := must(gp.NewGenesisBlockCreator(arg))
 	headers := must(creator.CreateGenesisBlocks())

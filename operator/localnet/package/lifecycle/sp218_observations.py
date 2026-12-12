@@ -19,7 +19,9 @@ import binascii
 import hashlib
 import json
 import importlib.util
+import os
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -634,37 +636,41 @@ def receipt_commitment(block, execution_block, native_header=None):
     if hash64(block.get("receiptsHash")):
         return block["receiptsHash"]
     if native_header is not None:
-        # Independently verify the complete native execution result retained
-        # from the exact canonical header's existing by-hash route.
-        error = "native execution receipt commitment unavailable"
-        def digest(value):
-            raw = native_bytes(value)
-            require(len(raw) == 32 and base64.b64encode(raw).decode() == value, error)
-            return raw.hex()
-        def base(result):
-            return (result.get("executionResult", {}).get("baseExecutionResult", {})
-                    if execution_block["shard"] == META else result.get("baseExecutionResult", {}))
-        require(all(native_header.get(k) == execution_block[k] for k in ("nonce", "round", "epoch")) and
-                (execution_block["shard"] == META or native_header.get("shardID") == execution_block["shard"]) and
-                digest(native_header.get("prevHash")) == execution_block["prevBlockHash"], error)
-        matches = [r for r in native_header.get("executionResults", [])
-                   if digest(base(r).get("headerHash")) == block["hash"] and
-                   base(r).get("headerNonce") == block["nonce"]]
-        projection = [r for r in execution_block.get("executionResults", [])
-                      if r["headerHash"] == block["hash"] and r["headerNonce"] == block["nonce"]]
-        require(len(matches) == len(projection) == 1, error)
-        b, p = base(matches[0]), projection[0]
-        require(b.get("headerRound") == block["round"] == p["headerRound"] and
-                b.get("headerEpoch") == block["epoch"] == p["headerEpoch"] and
-                digest(b.get("rootHash")) == p["rootHash"], error)
-        receipt = digest(matches[0].get("receiptsHash"))
-        require(not p.get("receiptsHash") or p["receiptsHash"] == receipt, error)
-        return receipt
+        return native_execution_result(block, execution_block, native_header)[0]
     results = [*execution_block.get("executionResults", []), execution_block.get("lastExecutionResult")]
     matching = [r for r in results if r and r["headerHash"] == block["hash"] and r["headerNonce"] == block["nonce"]]
     hashes = {r.get("receiptsHash") for r in matching}
     require(matching and len(hashes) == 1 and all(hash64(x) for x in hashes), "native execution receipt commitment unavailable")
     return next(iter(hashes))
+
+
+def native_execution_result(block, execution_block, native_header):
+    # Independently verify the complete native execution result retained
+    # from the exact canonical header's existing by-hash route.
+    error = "native execution receipt commitment unavailable"
+    def digest(value):
+        raw = native_bytes(value)
+        require(len(raw) == 32 and base64.b64encode(raw).decode() == value, error)
+        return raw.hex()
+    def base(result):
+        return (result.get("executionResult", {}).get("baseExecutionResult", {})
+                if execution_block["shard"] == META else result.get("baseExecutionResult", {}))
+    require(all(native_header.get(k) == execution_block[k] for k in ("nonce", "round", "epoch")) and
+            (execution_block["shard"] == META or native_header.get("shardID") == execution_block["shard"]) and
+            digest(native_header.get("prevHash")) == execution_block["prevBlockHash"], error)
+    matches = [r for r in native_header.get("executionResults", [])
+               if digest(base(r).get("headerHash")) == block["hash"] and
+               base(r).get("headerNonce") == block["nonce"]]
+    projection = [r for r in execution_block.get("executionResults", [])
+                  if r["headerHash"] == block["hash"] and r["headerNonce"] == block["nonce"]]
+    require(len(matches) == len(projection) == 1, error)
+    b, p = base(matches[0]), projection[0]
+    require(b.get("headerRound") == block["round"] == p["headerRound"] and
+            b.get("headerEpoch") == block["epoch"] == p["headerEpoch"] and
+            digest(b.get("rootHash")) == p["rootHash"], error)
+    receipt = digest(matches[0].get("receiptsHash"))
+    require(not p.get("receiptsHash") or p["receiptsHash"] == receipt, error)
+    return receipt, p["rootHash"]
 
 
 def to_meta_notification(proof, source, history):
@@ -1130,12 +1136,98 @@ def remember_pending(step, result, pending):
                 pending[spec["wallet"]] = value["pendingGuardian"]
 
 
-def verify_step(step, row, bindings, network, wallets):
+IMMEDIATE_GUARDIAN = "guardian.replace"
+GUARDIAN_PROOF_ERROR = "native immediate guardian proof differs or is unavailable"
+GUARDIAN_VERIFIER = "sp218-guardian-proof"
+
+
+def guardian_verifier_path(assembly, manifest):
+    relative = "ordinary-runner-source/packages/multiversx-execution-driver/" + GUARDIAN_VERIFIER
+    path = assembly / relative
+    error = "native immediate guardian proof verifier is not sealed"
+    try:
+        runtime = (assembly / "ordinary-runtime.sha256").read_bytes()
+        require(hashlib.sha256(runtime).hexdigest() == manifest.get("ordinary_runtime_sha256"), error)
+        require(path.is_file() and not path.is_symlink() and os.access(path, os.X_OK), error)
+        with path.open("rb") as binary:
+            record = hashlib.file_digest(binary, "sha256").hexdigest() + "  " + relative
+        require(runtime.splitlines().count(record.encode()) == 1, error)
+    except OSError:
+        raise ObservationFailure(error) from None
+    return path
+
+
+def guardian_proof_config(config):
+    sections = {
+        "Hasher": "blake2b",
+        "Marshalizer": "gogo protobuf",
+    }
+    for section, codec in sections.items():
+        bodies = re.findall(rf"(?m)^\[{section}\][ \t]*\n([^\[]*)", config)
+        require(len(bodies) == 1, GUARDIAN_PROOF_ERROR)
+        values = re.findall(r'(?m)^\s*Type\s*=\s*"([^"]+)"[ \t]*(?:#.*)?$', bodies[0])
+        require(values == [codec], GUARDIAN_PROOF_ERROR)
+
+
+def guardian_execution_coordinate(row, bindings):
+    legs = row["canonical_legs"]
+    require(len(legs) == 1, GUARDIAN_PROOF_ERROR)
+    leg = legs[0]
+    block = leg["block"]
+    shard = bindings["$shard:same"]
+    history = row["history"]
+    require(history["sender"] == history["receiver"] == bindings["$wallet:same"] and
+            history["sourceShard"] == history["destinationShard"] == shard and
+            history["status"] == row["process_status"]["status"] == "success",
+            GUARDIAN_PROOF_ERROR)
+    canonical_leg(leg, history["hash"], shard)
+    carrier = leg.get("execution_block")
+    native = leg.get("execution_native_header")
+    # On this path a later finalized V3 carrier identifies the transaction
+    # block's own execution root. A public state root or a pre-V3 read
+    # without independent scheduled-state evidence cannot supply it.
+    require(isinstance(carrier, dict) and carrier["nonce"] > block["nonce"] and
+            isinstance(native, dict) and "rootHash" not in native and
+            isinstance(native.get("executionResults"), list), GUARDIAN_PROOF_ERROR)
+    _, root = native_execution_result(block, carrier, native)
+    require(hash64(root) and number(block["epoch"]) <= 2**32-1, GUARDIAN_PROOF_ERROR)
+    coordinates = ("hash", "nonce", "round", "epoch")
+    return {"shard":shard, "rootHash":root,
+            "executed":{key:block[key] for key in coordinates},
+            "carrier":{key:carrier[key] for key in coordinates}}
+
+
+def verify_guardian_replacement(step, row, bindings, guardian_verifier=None):
+    if step["id"] != IMMEDIATE_GUARDIAN:
+        require("guardianReplacement" not in row, GUARDIAN_PROOF_ERROR)
+        return
+    coordinate = guardian_execution_coordinate(row, bindings)
+    proof = row.get("guardianReplacement")
+    require(isinstance(proof, dict) and proof.get("coordinate") == coordinate and
+            isinstance(proof.get("proof"), dict) and
+            isinstance(proof.get("carrierBytes"), str) and 0 < len(proof["carrierBytes"]) <= 65536,
+            GUARDIAN_PROOF_ERROR)
+    request = {**coordinate, "account":bindings["$address:same"].hex(),
+               "guardian":bindings["$address:remote1"].hex(), "carrierBytes":proof["carrierBytes"],
+               "service":step["args"][1], "proof":proof["proof"]}
+    if guardian_verifier is None:
+        guardian_verifier = Path(__file__).resolve().with_name(GUARDIAN_VERIFIER)
+    try:
+        completed = subprocess.run([str(guardian_verifier)],
+                                   input=json.dumps(request).encode(), stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=2, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise ObservationFailure(GUARDIAN_PROOF_ERROR) from None
+    require(completed.returncode == 0, GUARDIAN_PROOF_ERROR)
+
+
+def verify_step(step, row, bindings, network, wallets, guardian_verifier=None):
     before = compare_reads(step["before"], row["before"], bindings)
     result = check_transaction(step, row, bindings, network)
     bind_created(step, row, bindings)
     after = compare_reads(step["after"], row["after"], bindings)
     check_guardian_delay(step,row,after,network)
+    verify_guardian_replacement(step,row,bindings,guardian_verifier)
     check_read_window(row["before"], row["after"], [*row["canonical_legs"], *row["result_legs"]])
     sender, payer = wallets.index(step["sender"]), wallets.index(step["relayer"] or step["sender"])
     require(before[sender]["nonce"] == result["request"]["nonce"], "sender nonce differs")
@@ -1164,11 +1256,11 @@ def retained_read_identity(reads):
              r["rootProof"]["status"]["erd_highest_final_nonce"]) for r in reads]
 
 
-def revalidate_retained(step, previous, actual, bindings, network, wallets):
+def revalidate_retained(step, previous, actual, bindings, network, wallets, guardian_verifier=None):
     # The earlier binding snapshot matters for issue/create: replay must
     # independently discover the token/nonce from its actual native result.
-    original = verify_step(step, previous, dict(bindings), network, wallets)
-    replayed = verify_step(step, actual, dict(bindings), network, wallets)
+    original = verify_step(step, previous, dict(bindings), network, wallets, guardian_verifier)
+    replayed = verify_step(step, actual, dict(bindings), network, wallets, guardian_verifier)
     require(original == replayed, "retained native result or readback differs")
     require(all(previous[k] == actual[k] for k in ("history", "ordered_results", "ordered_logs", "receipt_commitments")),
             "retained native history differs")
@@ -1184,7 +1276,11 @@ def revalidate_retained(step, previous, actual, bindings, network, wallets):
 def runner_rpc(request):
     cmd=request["command"]
     if cmd == "segment": return segment(request["name"])
-    if cmd == "guardian-config": return guardian_config_delay(request["config"])
+    if cmd == "guardian-config":
+        if request.get("guardian_proof"):
+            guardian_proof_config(request["config"])
+        return guardian_config_delay(request["config"])
+    if cmd == "guardian-coordinate": return guardian_execution_coordinate(request["row"], selected_bindings(request["bindings"]))
     if cmd == "v3-config": return v3_config(request["config"], request["candidate"])
     if cmd == "v3-floor": return finalized_v3_floor(request["rows"], request["config"])
     if cmd == "v3-read":
@@ -1463,14 +1559,14 @@ def check_restart_completion(final, partial, part):
             final["checks"][-1]["id"]=="replacement_shutdown" and
             final["checks"][-1]["status"]=="PASS","complete OP05 replacement shutdown missing")
 
-def verify_segment_steps(selected, observed, bindings, network, wallets, restart_record=None):
+def verify_segment_steps(selected, observed, bindings, network, wallets, restart_record=None, guardian_verifier=None):
     require([r["id"] for r in observed] == [step["id"] for step in selected["steps"]], "segment step roster differs")
     results=[];history=[];checkpoint=None;pending={}
     for step,entry in zip(selected["steps"],observed):
         row=entry["row"]
         if step["kind"]=="transaction":
             original_bindings = dict(bindings)
-            result=verify_step(step,row,bindings,network,wallets)
+            result=verify_step(step,row,bindings,network,wallets,guardian_verifier)
             remember_pending(step,result,pending)
             history.append((step,row,original_bindings));results.append((step["id"],result))
         elif step["kind"] in ("checkpoint","wait"):
@@ -1480,7 +1576,7 @@ def verify_segment_steps(selected, observed, bindings, network, wallets, restart
             if step["id"]=="before_restart": checkpoint=value
             elif step["id"]=="after_restart":
                 require(checkpoint==value and len(row["retained"])==len(history),"restart state/history differs")
-                retained = [revalidate_retained(prior_step, previous, actual, original_bindings, network, wallets)
+                retained = [revalidate_retained(prior_step, previous, actual, original_bindings, network, wallets, guardian_verifier)
                             for (prior_step, previous, original_bindings), actual in zip(history,row["retained"])]
                 # The paired verifier must compare the independently
                 # reconstructed observations from BOTH runs after restart.
@@ -1504,6 +1600,9 @@ def verify_segment_transcript(records, manifest_bytes, launcher, restart_record=
             funding["node_commit"]==manifest["node"]["commit"],"ordinary manifest/binary identity differs")
     check_role_status(funding["rolesBefore"]);check_role_status(terminal["rolesAfter"])
     package=Path(manifest["package_root"])
+    guardian_verifier = None
+    if any(step["id"] == IMMEDIATE_GUARDIAN for step in selected["steps"]):
+        guardian_verifier = guardian_verifier_path(package.parent, manifest)
     if selected.get("finalized_v3"):
         candidate = manifest["schema"] == "f3-sealed-localnet-manifest-v1"
         require(candidate or manifest["schema"] == "sp218-upstream-reference-v1", "finalized V3 arm differs")
@@ -1546,6 +1645,8 @@ def verify_segment_transcript(records, manifest_bytes, launcher, restart_record=
         # Upstream config contains multiline inline tables accepted by its Go
         # loader but not TOML 1.0 tomllib. Read the same unique native field.
         cfg=sealed_member(manifest,package,"node/config/config_"+role+".toml").decode()
+        if guardian_verifier is not None:
+            guardian_proof_config(cfg)
         require(guardian_config_delay(cfg)==network["selectedGuardianDelay"],
                 "sealed guardian delay differs")
     reserve=(amount(cost)+number(network["erd_max_gas_per_transaction"])*number(network["erd_min_gas_price"]))*(len(selected["steps"])+1)
@@ -1566,7 +1667,7 @@ def verify_segment_transcript(records, manifest_bytes, launcher, restart_record=
         check_read_window([before],[after],row["canonical_legs"])
         require(b["nonce"]==a["nonce"]==0 and amount(b["balance"])==0 and amount(a["balance"])==reserve,
                 "fresh funding delta differs")
-    results=verify_segment_steps(selected,observed,bindings,network,wallets,restart_record)
+    results=verify_segment_steps(selected,observed,bindings,network,wallets,restart_record,guardian_verifier)
     # Funding is also ordinary execution, not an ignorable fixture. Compare
     # the actually signed request, native output/fees, receipts and state.
     funding_results=[]

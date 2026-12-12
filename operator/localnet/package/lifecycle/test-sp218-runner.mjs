@@ -700,3 +700,49 @@ test("finalized V3 collection must leave the full funding and operation reserve"
   await assert.rejects(approveFinalizedV3Start(async()=>{throw Error("missing native finality");},
     ()=>240000,220),{message:"missing native finality"});
 });
+
+test("guardian proof uses only the bound ordinary shard observer and exact root",async()=>{
+  const roles=[0,1,2,RM].map((s,i)=>({id:"observer"+i,argv:["-destination-shard-as-observer",
+    s===RM?"metachain":String(s),"-rest-api-interface","127.0.0.1:"+(10000+i)]}));
+  const query={rootHash:RH("d"),address:"erd1"+"q".repeat(58)};
+  const proof={proofs:{mainProof:["aa"],dataTrieProof:["bb"]},value:"ff",dataTrieRootHash:RH("e")};
+  let body=proof, requests=0;
+  const read=createOrdinaryObserverReader({roles},async(url,opts)=>{
+    requests++;
+    assert.equal(url,"http://127.0.0.1:10000/proof/root-hash/"+query.rootHash+"/address/"+query.address+
+      "/key/454c524f4e44677561726469616e73");
+    assert.equal(opts.method,"GET");
+    assert.equal(opts.redirect,"error");
+    return {ok:true,json:async()=>({code:"successful",data:body})};
+  });
+  assert.deepEqual(await read(0,"guardian-proof",query),proof);
+  await assert.rejects(read(RM,"guardian-proof",query),/native guardian proof request differs/);
+  await assert.rejects(read(0,"guardian-proof",{...query,rootHash:"stale"}),/native guardian proof request differs/);
+  assert.equal(requests,1);
+  body={...proof,proofs:{...proof.proofs,mainProof:["bad"]}};
+  assert.equal(await read(0,"guardian-proof",query),undefined);
+  body={...proof,proofs:{...proof.proofs,dataTrieProof:Array(67).fill("aa")}};
+  assert.equal(await read(0,"guardian-proof",query),undefined);
+});
+
+test("guardian carrier retains native bytes only from its selected shard and canonical hash",async()=>{
+  const roles=[0,1,2,RM].map((s,i)=>({id:"observer"+i,argv:["-destination-shard-as-observer",
+    s===RM?"metachain":String(s),"-rest-api-interface","127.0.0.1:"+(10000+i)]}));
+  const hash=RH("c"), encoded=Buffer.from([0,1,2,3]).toString("base64");
+  let raw=encoded, requests=0;
+  const read=createOrdinaryObserverReader({roles},async(url,opts)=>{
+    requests++;
+    assert.equal(url,"http://127.0.0.1:10002/internal/raw/shardblock/by-hash/"+hash);
+    assert.equal(opts.method,"GET");
+    assert.equal(opts.redirect,"error");
+    return {ok:true,json:async()=>({code:"successful",data:{block:raw}})};
+  });
+  assert.equal(await read(2,"guardian-carrier",hash),encoded);
+  await assert.rejects(read(RM,"guardian-carrier",hash),/native guardian carrier request differs/);
+  await assert.rejects(read(2,"guardian-carrier","stale"),/native guardian carrier request differs/);
+  assert.equal(requests,1);
+  for (const invalid of [undefined,"%%%?","AAAA".repeat(16385)]) {
+    raw=invalid;
+    assert.equal(await read(2,"guardian-carrier",hash),undefined);
+  }
+});

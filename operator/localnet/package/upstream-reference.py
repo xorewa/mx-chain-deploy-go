@@ -288,8 +288,10 @@ for i in 0 1 2 3 4 5 6 7; do assembleCommand_startValidatorNode "$i" validator 0
 def verify_runtime(assembly, man):
     require(digest(assembly/"ordinary-runtime.sha256")==man["ordinary_runtime_sha256"],"ordinary runner differs")
     names={l.split("  ",1)[1] for l in (assembly/"ordinary-runtime.sha256").read_text().splitlines()}
-    require({DRIVER+"/sp218-pair-keys.mjs", DRIVER+"/sp218-canonical.mjs", "sp218_restart.py"} <= names,
-            "SP2-18 runtime member missing")
+    required={DRIVER+"/sp218-pair-keys.mjs", DRIVER+"/sp218-canonical.mjs", "sp218_restart.py"}
+    if man["sp218_observation_segment"] == "guardian-active":
+        required.add(DRIVER+"/sp218-guardian-proof")
+    require(required <= names, "SP2-18 runtime member missing")
     subprocess.run(["sha256sum","--check","--status","ordinary-runtime.sha256"],cwd=assembly,check=True)
     subprocess.run([sys.executable,"-I","-B",str(assembly/"ordinary-runtime-inventory.py"),"verify",str(assembly)],check=True)
 
@@ -592,7 +594,7 @@ def verify_runtime_pair(r,c,rsha,work):
 
 
 def verify_pair(reference,candidate,r_admit,c_admit,node,proxy,work):
-    """Offline replay of the exact admitted pair; no process or network use."""
+    """Offline replay of the exact admitted pair, with no native runtime or network."""
     r=load_manifest(reference);c=load_manifest(candidate)
     rsha,csha=digest(reference/"manifest.json"),digest(candidate/"manifest.json")
     admitted(r_admit,r,rsha);admitted(c_admit,c,csha)

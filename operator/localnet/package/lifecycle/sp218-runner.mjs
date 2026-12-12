@@ -85,9 +85,10 @@ async function main() {
     const a=await Account.newFromPem(join(pkg,"node/config/walletKey.pem"),i);
     if(genesis.some(x=>x.address===a.address.toBech32()&&BigInt(x.balance)>0n))donors.push(a);
   }
+  const guardian_proof=segment.steps.some(step=>step.id==="guardian.replace");
   for(const role of ["observer","validator"]){
     const config=(await member("node/config/config_"+role+".toml")).toString();
-    network.selectedGuardianDelay=rpc("guardian-config",{config});
+    network.selectedGuardianDelay=rpc("guardian-config",{config,guardian_proof});
   }
   let v3Activation, v3Floor;
   if(segment.finalized_v3){
@@ -266,6 +267,19 @@ async function main() {
   }
   const stakeAfter=await stakeEvidence("after-funding");
   emit({kind:"sp218-funding",manifest_sha256:sha(rawManifest),segment:segment.name,bindings,funding,stakeBefore,stakeAfter,network,rolesBefore,binary_sha256:manifest.members["node/node"].sha256,native_identity:manifest.native_package_identity.sha256,node_commit:manifest.node.commit});
+  async function collectGuardianReplacement(step,row) {
+    if(step.id!=="guardian.replace")return;
+    const coordinate=rpc("guardian-coordinate",{row});
+    const {proof,carrierBytes}=await poll(async()=>{
+      const [proof,carrierBytes]=await Promise.all([
+        read(coordinate.shard,"guardian-proof",{rootHash:coordinate.rootHash,address:bindings["$wallet:same"]}),
+        read(coordinate.shard,"guardian-carrier",coordinate.carrier.hash),
+      ]);
+      requireOrdinary(proof&&carrierBytes,"native immediate guardian proof or carrier unavailable");
+      return {proof,carrierBytes};
+    });
+    row.guardianReplacement={coordinate,proof,carrierBytes};
+  }
   const retainedBindings=new Map();
   const adapter={
     async transaction(step){
@@ -278,6 +292,7 @@ async function main() {
       Object.assign(bindings,rpc("created",{step,row}));
       row.before=before;
       row.after=(await reads(step.after,minimum(row))).map(x=>x.observed);
+      await collectGuardianReplacement(step,row);
       const verified=rpc("step",{step,row,network,wallets:segment.wallets,bindings:beforeBindings},
         rewardDiagnostic?r=>appendRewardDiagnostic(rewardDiagnostic,stepRefusalDiagnostic(step,row,r)):undefined);
       retainedBindings.set(row.history.hash,beforeBindings);
@@ -316,6 +331,7 @@ async function main() {
       const current={request:row.request,history:actual,process_status,...legs,before,after,
         ordered_results:results,ordered_logs:[actual.logs??null,...results.map(x=>x.logs??null)],
         receipt_commitments:[...legs.canonical_legs,...legs.result_legs].map(x=>rpc("receipt",{block:x.block,execution_block:x.execution_block??x.block,execution_native_header:x.execution_native_header}))};
+      await collectGuardianReplacement(step,current);
       requireOrdinary(retainedBindings.has(h.hash),"retained original bindings absent");
       rpc("retained",{step,previous:row,actual:current,network,wallets:segment.wallets,bindings:retainedBindings.get(h.hash)});
       return current;

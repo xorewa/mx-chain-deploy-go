@@ -48,6 +48,15 @@ export function createOrdinaryObserverReader(manifest, request=fetch) {
     } else if (kind === "native-header") {
       assert(hash64(key), "observer native header hash format differs");
       route = `/internal/json/${shard===META?"metablock":"shardblock"}/by-hash/${key}`; field = "block";
+    } else if (kind === "guardian-carrier") {
+      assert(shard !== META && hash64(key), "native guardian carrier request differs");
+      route = `/internal/raw/shardblock/by-hash/${key}`; field = "block";
+    } else if (kind === "guardian-proof") {
+      assert(shard !== META && hash64(key?.rootHash) &&
+        typeof key.address === "string" && /^erd1[023456789acdefghjklmnpqrstuvwxyz]{58}$/.test(key.address),
+        "native guardian proof request differs");
+      const guardianKey = Buffer.from("ELRONDguardians").toString("hex");
+      route = `/proof/root-hash/${key.rootHash}/address/${key.address}/key/${guardianKey}`;
     } else if (kind === "status") {
       route = "/node/status"; field = "metrics";
     } else {
@@ -64,6 +73,23 @@ export function createOrdinaryObserverReader(manifest, request=fetch) {
     if (!response.ok) return undefined;
     const envelope=await response.json();
     if (envelope.code !== "successful") return undefined;
+    if (kind === "guardian-carrier") {
+      const raw = envelope.data?.[field];
+      if (typeof raw !== "string" || raw.length === 0 || raw.length > 65536 || raw.length % 4 !== 0 ||
+          !/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) return undefined;
+      return raw;
+    }
+    if (kind === "guardian-proof") {
+      const data = envelope.data;
+      const path = value => Array.isArray(value) && value.length > 0 && value.length <= 66 &&
+        value.every(node => typeof node === "string" && node.length > 0 && node.length <= 65536 &&
+          node.length % 2 === 0 && /^[0-9a-f]+$/.test(node));
+      if (!hash64(data?.dataTrieRootHash) || typeof data.value !== "string" ||
+          data.value.length > 65536 || !path(data.proofs?.mainProof) || !path(data.proofs?.dataTrieProof)) return undefined;
+      const {mainProof,dataTrieProof} = data.proofs;
+      if ([...mainProof,...dataTrieProof].reduce((size,node)=>size+node.length, data.value.length)>400*1024) return undefined;
+      return {proofs:{mainProof,dataTrieProof},value:data.value,dataTrieRootHash:data.dataTrieRootHash};
+    }
     return envelope.data?.[field];
   };
 }
