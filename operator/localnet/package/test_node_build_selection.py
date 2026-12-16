@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -33,15 +34,22 @@ class BuildSelectionTests(unittest.TestCase):
             source = root/'node-source'
             cmd = source/'cmd/node'
             owner = source/'process/drwa/d16qualification'
+            host = source/'node'
             cmd.mkdir(parents=True)
             owner.mkdir(parents=True)
+            host.mkdir(parents=True)
             (root/'components').mkdir()
             (source/'go.mod').write_text('module github.com/multiversx/mx-chain-go\n\ngo 1.23\n')
             (cmd/'main.go').write_text(
                 'package main\nimport "'+selection.OWNER+'"\n'
-                'var appVersion string\nfunc main(){ println(d16qualification.Enabled, appVersion) }\n')
+                'import nodehost "github.com/multiversx/mx-chain-go/node"\n'
+                'var appVersion string\nfunc main(){ println(d16qualification.Enabled, nodehost.ReceiptSchema, appVersion) }\n')
             (owner/'enabled.go').write_text('//go:build '+selection.TAG+'\n\n'
                                             'package d16qualification\nconst Enabled = true\n')
+            (host/'drwaD16Receipt_linux.go').write_text('//go:build '+selection.TAG+' && linux\n\n'
+                                                       'package node\nconst ReceiptSchema = "fixture"\n')
+            (host/'drwaD16Receipt_disabled.go').write_text('//go:build !'+selection.TAG+' || !linux\n\n'
+                                                          'package node\nconst ReceiptSchema = "ordinary"\n')
             (owner/'disabled.go').write_text('//go:build !'+selection.TAG+'\n\n'
                                              'package d16qualification\nconst Enabled = false\n')
             # Give the fixture its own real VCS root. Go's normal auto-VCS
@@ -67,6 +75,8 @@ class BuildSelectionTests(unittest.TestCase):
             self.assertFalse((root/'node-build-selection.json').exists())
             ordinary_owner = json.loads(selection.go_output(source, 'list', '-json', selection.OWNER))
             self.assertEqual(ordinary_owner['GoFiles'], ['disabled.go'])
+            ordinary_host = json.loads(selection.go_output(source, 'list', '-json', './node'))
+            self.assertEqual(ordinary_host['GoFiles'], ['drwaD16Receipt_disabled.go'])
             self.check_static_fixture(source, binary, node_identity, None)
 
             with patch.object(selection, 'selected_signed_source', return_value=node_identity):
@@ -93,6 +103,9 @@ class BuildSelectionTests(unittest.TestCase):
             self.assertEqual(selection.executable_selection(source, copied),
                              {key: expected[key] for key in ('command', 'build_tag', 'member', 'executable')})
             self.check_static_fixture(source, binary, node_identity, receipt)
+            (host/'drwaD16Receipt_linux.go').rename(host/'receipt_renamed.go')
+            with self.assertRaisesRegex(ValueError, 'qualification-only native owner'):
+                selection.selected_native_owner(source)
 
     def assert_fixture_revision(self, source, info, node_identity):
         # The established CI job explicitly disables VCS stamps; leave its
@@ -112,11 +125,12 @@ class BuildSelectionTests(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         fixture_artifacts(fixture.root/'fixture-modules', fixture.pkg/'native-vm')
-        fixture.config_fixture()
+        fixture.config_fixture(qualification=receipt is not None)
         populate_fixture_members(fixture.pkg)
         for name in ('initial-programme.bin', 'deployment-identity.bin'):
             (fixture.cfg/name).write_bytes(b'inert fixture')
-        (fixture.cfg/'nodesSetup.json').write_text('{"startTime":1500000000}')
+        genesis = int(time.time())+3000 if receipt is not None else 1500000000
+        (fixture.cfg/'nodesSetup.json').write_text(json.dumps({'startTime': genesis}))
         for name in ('node/termui', 'seednode/seednode', 'proxy/proxy', 'filegen/filegen'):
             member = fixture.pkg/name
             member.parent.mkdir(exist_ok=True)
@@ -137,12 +151,20 @@ class BuildSelectionTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         manifest = json.loads((fixture.root/'manifest.json').read_text())
         self.assertEqual(manifest.get('node_build_selection'), receipt)
+        self.assertEqual(manifest['clock']['operator_window'],
+                         [genesis-(1200 if receipt is not None else 240), genesis-15])
         self.assertEqual(manifest['members']['node/node'], selection.artifact_identity(binary))
         fixture_receipts(fixture.root, manifest)
         stage = test_package.load('staged_window', 'staged-window.py')
         static = stage.seal_record(fixture.root)
+        self.assertEqual(stage.selected_start_target(static), genesis-(120 if receipt is not None else 45))
         self.assertEqual(static.get('node_build_selection'), receipt)
         self.assertEqual(static['status'], 'SEALED-ONLY-UNADMITTED')
+        if receipt is not None:
+            sealed = stage.stage(fixture.root)
+            self.assertLess(sealed['sealed_unix'], genesis-1200)
+            with self.assertRaises(ValueError):
+                stage.complete(fixture.root)
 
 
 if __name__ == '__main__':

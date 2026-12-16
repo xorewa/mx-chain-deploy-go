@@ -8,6 +8,12 @@ This directory is the maintained operator source. Each admitted recorded localne
 
 The manifest and applicable owner grant select the package, commands and allowed operations. Do not substitute a package, input, digest, or operation. The supervisor is not an alternative admission mechanism.
 
+For a selected tagged D16 session, the supervisor requires kernel-credentialed
+receipts from the actual node processes after their file-logger calls. It
+refuses the entire native aggregate if any selected role, accepted grant,
+writer or observation phase cannot be authenticated. The static seal binds
+this contract but does not supply runtime receipts or launch authority.
+
 ## Operator procedure (Operations Runbook OP-01 and OP-03)
 
 1. Confirm the recorded immutable package, admitted manifest, source and tool identities, component hashes, required visibility and exact current authority. Freeze and verify the operator files with the package; do not run directly from an unadmitted source checkout.

@@ -10,7 +10,8 @@ def require(condition, message):
     if not condition:
         raise ValueError(message)
 
-def configure(cfg):
+def configure(cfg, qualification=False):
+    mains = {}
     for role in ('validator', 'observer'):
         main = cfg / f'config_{role}.toml'
         modified, n = re.subn(r'(?<![A-Za-z0-9_])((?:EnableRound|StartRound|Round) = )440(?=,|\s|$)',
@@ -22,6 +23,17 @@ def configure(cfg):
         require([(x['EnableEpoch'],x['RoundDuration'],x['RoundsPerEpoch']) for x in cp] ==
                 [(0,4000,15),(1,4000,15),(2,600,100)], 'native chain schedule differs')
         require(modified.count('{ StartEpoch = 2, StartRound = 40, Version = "3" }') == 1, 'header schedule differs')
+        for key in ('NumActivePersisters', 'AssumedPeersNumActivePersisters'):
+            modified, count = re.subn(r'(?m)^(    ' + key + r' = )3$', r'\g<1>4', modified)
+            require(count == 1, f'{role}: native {key} shape changed')
+        pruning_section = re.search(r'(?ms)^\[StoragePruning\]\n.*?(?=^\[|\Z)', modified)
+        require(pruning_section is not None, f'{role}: StoragePruning section missing')
+        pruning = tomllib.loads(pruning_section.group())['StoragePruning']
+        require(pruning['NumEpochsToKeep'] >= 4 and pruning['NumActivePersisters'] == 4
+                and pruning['AssumedPeersNumActivePersisters'] == 4,
+                f'{role}: DRWA active storage width differs')
+        mains[main] = modified
+    for main, modified in mains.items():
         main.write_text(modified)
     p = cfg/'enableRounds.toml'
     modified,n = re.subn(r'(?m)^        Round = "440"$','        Round = "40"',p.read_text())
@@ -43,4 +55,6 @@ def configure(cfg):
     (cfg/'drwa.toml').write_bytes((TEMPLATES/'lifecycle.toml').read_bytes())
 
 if __name__ == '__main__':
-    configure(Path(sys.argv[1]))
+    require(len(sys.argv) in (2, 3) and (len(sys.argv) == 2 or sys.argv[2] == '--d16-qualification'),
+            'expected config path and optional D16 selection')
+    configure(Path(sys.argv[1]), len(sys.argv) == 3)

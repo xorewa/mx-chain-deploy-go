@@ -10,8 +10,18 @@ TAG = 'drwa_d16_qualification'
 QUALIFICATION = '--d16-qualification'
 COMMAND = 'github.com/multiversx/mx-chain-go/cmd/node'
 OWNER = 'github.com/multiversx/mx-chain-go/process/drwa/d16qualification'
+NODE_HOST = 'github.com/multiversx/mx-chain-go/node'
 SIGNER = 'SHA256:7ijpQi1WcHLyMxQvYS8YXqWW03Mr+MHyCEGJLbmkrVg'
 MEMBER = 'node/node'
+NATIVE_RECEIPT_CONTRACT = {
+    'schema': 'drwa-d16-native-role-receipt-v1', 'socket_leaf': 'd16-receipt.sock',
+    'required_roles': 12, 'phases': ['pre_genesis_original_store', 'pre_genesis_account',
+    'canonical_genesis', 'finality_evidence_retention_installation', 'post_startup']}
+
+
+def require_native_receipt_contract(manifest):
+    if 'node_build_selection' in manifest and manifest.get('d16_native_receipt_contract') != NATIVE_RECEIPT_CONTRACT:
+        raise ValueError('sealed D16 native receipt contract unavailable')
 
 
 def git(repo, *args):
@@ -41,11 +51,18 @@ def go_output(source, *args):
 def selected_native_owner(source):
     """Require the actual owner in the cmd/node tagged dependency graph."""
     owner = json.loads(go_output(source, 'list', '-json', '-tags='+TAG, OWNER))
+    host = json.loads(go_output(source, 'list', '-json', '-tags='+TAG, './node'))
+    ordinary_host = json.loads(go_output(source, 'list', '-json', './node'))
     deps = go_output(source, 'list', '-deps', '-tags='+TAG, './cmd/node').splitlines()
     if (owner['ImportPath'] != OWNER
             or Path(owner['Dir']).resolve() != source/'process/drwa/d16qualification'
             or 'enabled.go' not in owner['GoFiles']
-            or 'disabled.go' in owner['GoFiles'] or OWNER not in deps):
+            or 'disabled.go' in owner['GoFiles'] or OWNER not in deps
+            or host['ImportPath'] != NODE_HOST or Path(host['Dir']).resolve() != source/'node'
+            or 'drwaD16Receipt_linux.go' not in host['GoFiles']
+            or 'drwaD16Receipt_disabled.go' in host['GoFiles']
+            or 'drwaD16Receipt_linux.go' in ordinary_host['GoFiles']
+            or NODE_HOST not in deps):
         raise ValueError('selected node does not contain the qualification-only native owner')
 
 

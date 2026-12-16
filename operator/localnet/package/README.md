@@ -5,7 +5,7 @@ This is a local, synthetic-only package builder, not a production configuration,
 ## Prerequisites and pin
 
 - Linux/amd64, Bash, GNU readelf, Python 3.11+ (TOML), Go 1.26.11, C toolchain, Git, GNU coreutils, iproute2, tmux, curl, bubblewrap, and unprivileged user/network namespaces. Provide pre-populated local Go module and build caches through the absolute `DRWA_MODULE_CACHE` and `DRWA_BUILD_CACHE` environment variables. Go is obtained from PATH; the scripts disable download, VCS, telemetry and toolchain auto-selection.
-- A clean clone of this deploy branch, and local Git objects for the node, proxy and public synthetic-material helper. The node pin is `node-pin.json`; the coordinator-selected signed local node is recorded there with its exact lock (publication is separate). Matching deploy dependency locks bind both native owner modules to the selected source commits. Publication and selection must be confirmed separately. The current configured recipe uses proxy 77e21eb598b1d87f507ab5edc108c06d30339fd5. The clean-clone tested helper was the signed local xorewa/RWAplatform commit 9a30824361d7f7099c3ad27d97b5c998c726a977; its remote availability was not checked. Supply the precise coordinated material-source commit containing `scripts/drwa-live-material/main.go` from its local repository; the helper is compiled, not substituted with hand-written programme data. All repositories must be provided as arguments, never downloaded. The synthetic-inputs lifecycle scope field retains the existing helper wire label for compatibility; the overlay, profile and release record owner entry 154 and remain synthetic-only.
+- A clean clone of this deploy branch, and local Git objects for the node, proxy and public synthetic-material helper. The node pin is `node-pin.json`; the signed, pushed Round 52 Node source is recorded there with its exact lock. Matching deploy dependency locks bind both native owner modules to the selected source commits. Publication and selection must be confirmed separately. The current configured recipe uses proxy 77e21eb598b1d87f507ab5edc108c06d30339fd5. The clean-clone tested helper was the signed local xorewa/RWAplatform commit 9a30824361d7f7099c3ad27d97b5c998c726a977; its remote availability was not checked. Supply the precise coordinated material-source commit containing `scripts/drwa-live-material/main.go` from its local repository; the helper is compiled, not substituted with hand-written programme data. All repositories must be provided as arguments, never downloaded. The synthetic-inputs lifecycle scope field retains the existing helper wire label for compatibility; the overlay, profile and release record owner entry 154 and remain synthetic-only.
 - Assembly destination must be new, absolute after normalization, on a filesystem that preserves Unix modes, and reside outside /tmp (the frozen launcher deliberately masks /tmp; sibling scripts must remain visible). Do not move a sealed assembly: startup record paths are bound to its location. Keys are generated in the package, mode 0700 for the enclosing assembly and 0600 for private authority data. No key is committed or transmitted.
 
 To update to a later coordinator-selected node commit, from a clean checkout run:
@@ -66,6 +66,22 @@ historical diagnostic pane capture is not a qualification transport.
 
 The existing role `-log-save` selection and default working-directory
 `logs` writer leaf also identify the selected role-local native file logger.
+For the selected tagged D16 build, the native original process sends a
+receipt after its configured file-logger call over a Unix stream socket in the
+read-only original release mount. The receipt contains the digest of the
+canonical grant it accepted and the exact public observation message. The
+host collector reads Linux `SO_PEERCRED`, checks the sender against its own
+bubblewrap child and published grant, verifies that process holds the selected
+log writer file descriptor, and matches the message bytes in that file. It
+seals one aggregate only if all five phases from all 12 roles pass. Missing,
+duplicated, misordered, wrong-grant or wrong-writer receipts refuse the whole
+aggregate and make the session fail. A static D16 package seal also requires
+the selected tagged native receipt source and exact manifest contract. This
+socket remains within the loopback-only local operation; it opens no port.
+
+The grant-issuance projection below remains issuance-only; it is not upgraded
+by the new authenticated aggregate. Consumers must use the separate native
+aggregate receipt after a complete selected session.
 The grant-issuance projection records this static selection without opening
 a file. The maintained pure `d16_role_log_handoff` function accepts only
 already-public owner receipt bytes, the exact public native Observation JSON
@@ -73,9 +89,10 @@ bytes narrowed by the role-log owner, and its separately bound native
 receipt bytes. It associates their hashes with that selected role, public
 role-log digest membership, published grant and selected package/source.
 It neither reads or exports raw logs nor certifies that the running role
-supplied the aggregate bytes. No collection hook is enabled: actual
-source extraction, source attribution and separate admission remain with
-the existing owners. The ordinary summary and log behavior are unchanged.
+supplied the aggregate bytes. The authenticated native receipt collector is
+the distinct source for that claim after its complete runtime seal; it does
+not change the ordinary summary or logger behavior. Separate admission
+remains with the owner.
 
 The maintained offline callable (not a launch command or a collector) is:
 ```sh

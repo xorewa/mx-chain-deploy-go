@@ -12,7 +12,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from frozen_operator_manifest import verify_frozen_operator
 from native_vm_readback import readback_native_vm
-from node_build_selection import bound_selection
+from node_build_selection import bound_selection, require_native_receipt_contract
 from public_receipts import public_receipt_bindings
 from templates.monitor import selected_visibility
 
@@ -43,7 +43,8 @@ def seal_record(assembly):
         raise ValueError('sealed package path differs')
     clock = manifest['clock']
     genesis = clock['genesis_start']
-    if type(genesis) is not int or clock['operator_window'] != [genesis - 240, genesis - 15]:
+    window_open = genesis - (1200 if 'node_build_selection' in manifest else 240)
+    if type(genesis) is not int or clock['operator_window'] != [window_open, genesis - 15]:
         raise ValueError('operator window differs from original inclusive guard')
     nodes = read_record(package / 'node/config/nodesSetup.json')
     if type(nodes['startTime']) is not int or nodes['startTime'] != genesis:
@@ -69,6 +70,7 @@ def seal_record(assembly):
     readback_native_vm(package, manifest)
     build_selection = {}
     if 'node_build_selection' in manifest:
+        require_native_receipt_contract(manifest)
         build_selection['node_build_selection'] = bound_selection(
             manifest['node_build_selection'], read_record(package/'node/config/release.json'),
             manifest['node'], actual['node/node'])
@@ -134,7 +136,8 @@ def require_window(clock, now):
 def stage(assembly):
     record = seal_record(assembly)
     now = time.time()
-    if not record['clock']['genesis_start'] - 900 <= now < record['clock']['operator_window'][0]:
+    lead = 3600 if 'node_build_selection' in record else 900
+    if not record['clock']['genesis_start'] - lead <= now < record['clock']['operator_window'][0]:
         raise ValueError('static review requires a fresh seal before its window opens')
     record['sealed_unix'] = now
     if (assembly / COMPLETE).exists() or (assembly / COMPLETE).is_symlink():
@@ -147,7 +150,7 @@ def reviewed_stage(assembly, record):
     static = read_record(assembly / STATIC)
     sealed = static.pop('sealed_unix', None)
     if (static != record or type(sealed) not in (int, float) or
-            not record['clock']['genesis_start'] - 900 <= sealed < record['clock']['operator_window'][0]):
+            not record['clock']['genesis_start'] - (3600 if 'node_build_selection' in record else 900) <= sealed < record['clock']['operator_window'][0]):
         raise ValueError('static reviewed seal differs')
     return sealed
 
@@ -177,11 +180,20 @@ def require_complete(assembly):
     return dict(completion, checked_unix=checked)
 
 
+def selected_start_target(record):
+    return record['clock']['genesis_start'] - (120 if 'node_build_selection' in record else 45)
+
+
+def start_target(assembly):
+    return selected_start_target(require_complete(assembly))
+
+
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in ('seal-only', 'complete', 'require-complete'):
-        raise SystemExit('usage: staged-window.py seal-only|complete|require-complete ASSEMBLY')
+    if len(sys.argv) != 3 or sys.argv[1] not in ('seal-only', 'complete', 'require-complete', 'start-target'):
+        raise SystemExit('usage: staged-window.py seal-only|complete|require-complete|start-target ASSEMBLY')
     assembly = Path(sys.argv[2]).resolve(strict=True)
-    actions = {'seal-only': stage, 'complete': complete, 'require-complete': require_complete}
+    actions = {'seal-only': stage, 'complete': complete, 'require-complete': require_complete,
+               'start-target': start_target}
     try:
         result = actions[sys.argv[1]](assembly)
     except (OSError, ValueError, TypeError, KeyError) as err:

@@ -113,6 +113,8 @@ class MeasurementEntryTest(unittest.TestCase):
         self.assertIn('lifecycle/sp218_observations.py" configure-guardian "$cfg"', prepare)
         self.assertIn('python3 "$here/configure.py" "$cfg"', prepare)
         self.assertTrue((HERE / "seal-package.py").read_text().startswith(seal))
+        self.assertIn("package contains a nonregular member", seal)
+        self.assertIn("DRWA active storage width differs", seal)
         for statement in ("manifest_path", "assembly/'manifest.json'", "record_frozen_operator", "native_package_identity", "operator.mkdir"):
             self.assertNotIn(statement, seal)
         self.assertIn("record.write_text(content)", seal)

@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
 from pathlib import Path
-import hashlib,importlib.util,json,shutil,sys,os,tomllib
+import hashlib,importlib.util,json,shutil,sys,os,tomllib,re
 from native_vm_artifacts import release_identity
-from node_build_selection import QUALIFICATION, bound_selection, executable_selection
+from node_build_selection import QUALIFICATION, NATIVE_RECEIPT_CONTRACT, bound_selection, executable_selection
 from package_layout import package_tmux_socket,NATIVE_TMUX_SESSIONS
 assembly=Path(sys.argv[1]).resolve(strict=True); pkg=assembly/'package'; cfg=pkg/'node/config'
+if any(p.is_symlink() or not (p.is_dir() or p.is_file()) for p in pkg.rglob('*')):
+ raise ValueError('package contains a nonregular member')
+for role in ('validator', 'observer'):
+ section=re.search(r'(?ms)^\[StoragePruning\]\n.*?(?=^\[|\Z)',(cfg/f'config_{role}.toml').read_text())
+ if section is None: raise ValueError(f'{role}: StoragePruning section missing')
+ pruning=tomllib.loads(section.group())['StoragePruning']
+ if (pruning['NumEpochsToKeep'] < 4 or pruning['NumActivePersisters'] != 4 or
+     pruning['AssumedPeersNumActivePersisters'] != 4):
+  raise ValueError(f'{role}: DRWA active storage width differs')
 tmux_socket=package_tmux_socket(assembly)
 node_source=Path(sys.argv[2]).resolve(strict=True)
 src=Path(__file__).resolve().parent.parent
@@ -72,6 +81,11 @@ if sp218_name:
    raise ValueError('SP2-18 runtime member is not sealed: '+entry)
 qualification=None
 if mode == QUALIFICATION:
+ for role in ('validator','observer'):
+  main=(cfg/f'config_{role}.toml').read_text()
+  for key in ('NumActivePersisters','AssumedPeersNumActivePersisters'):
+   if len(re.findall(r'(?m)^    '+key+r' = 4$',main)) != 1:
+    raise ValueError('D16 active storage selection requires four epochs: '+role+' '+key)
  qualification=json.loads((assembly/'pinned/node-build-selection.json').read_text())
  actual=executable_selection(node_source,pkg/'node/node')
  if any(qualification[key]!=value for key,value in actual.items()):
@@ -178,9 +192,11 @@ sec=gas.read_bytes().split(b'[DRWACarrierCost]',1)[1]
 genesis=json.loads((cfg/'nodesSetup.json').read_text())['startTime']
 script=node_source/'scripts/testnet'
 op={'preflight':{'argv':['/bin/bash',str(script/'preflight.sh'),'--expect-package-sha256',native],'cwd':str(pkg),'timeout_seconds':30},'start':{'argv':['/bin/bash',str(script/'start.sh'),'--expect-package-sha256',native],'cwd':str(pkg),'timeout_seconds':120},'health':{'argv':['/bin/bash',str(assembly/'monitor.sh')],'cwd':str(pkg),'timeout_seconds':300},'shutdown':{'argv':['/bin/bash',str(script/'stop.sh')],'cwd':str(pkg),'timeout_seconds':60}}
-manifest={'schema':'f3-sealed-localnet-manifest-v1','package_root':str(pkg),'native_package_identity':{'sha256':native},'member_count':len(members),'members':members,'frozen_operator':frozen,'node':json.loads((cfg/'release.json').read_text())['native_source']['node'],'roles':roles,'clock':{'genesis_start':genesis,'operator_window':[genesis-240,genesis-15]},'termui':{'target_endpoint':'127.0.0.1:10001','argv':['./termui','--address','127.0.0.1:10001']},'tmux_socket':str(tmux_socket),'sessions':list(NATIVE_TMUX_SESSIONS),'proxy':{'loopback':'127.0.0.1:7950'},'gas_schedule':{'active_file':str(gas),'generated_sha256':digest(gas),'section_sha256':hashlib.sha256(b'[DRWACarrierCost]'+sec).hexdigest()},'operator_env':{'LOCAL_OVERRIDES':str(pkg/'local-overrides.sh'),'NATIVE_DRWA_STARTUP_RECORD':anchor,'NATIVE_DRWA_OVERLAY':str(cfg/'drwa.toml')},'operator_argv':op,'monitor_sha256':digest(assembly/'monitor.sh'),'monitor_python_sha256':digest(assembly/'monitor.py'),'scope':'owner-entry-154-synthetic-localnet-only','overlay_sha256':digest(cfg/'drwa.toml')}
+window_open = genesis-1200 if mode == QUALIFICATION else genesis-240
+manifest={'schema':'f3-sealed-localnet-manifest-v1','package_root':str(pkg),'native_package_identity':{'sha256':native},'member_count':len(members),'members':members,'frozen_operator':frozen,'node':json.loads((cfg/'release.json').read_text())['native_source']['node'],'roles':roles,'clock':{'genesis_start':genesis,'operator_window':[window_open,genesis-15]},'termui':{'target_endpoint':'127.0.0.1:10001','argv':['./termui','--address','127.0.0.1:10001']},'tmux_socket':str(tmux_socket),'sessions':list(NATIVE_TMUX_SESSIONS),'proxy':{'loopback':'127.0.0.1:7950'},'gas_schedule':{'active_file':str(gas),'generated_sha256':digest(gas),'section_sha256':hashlib.sha256(b'[DRWACarrierCost]'+sec).hexdigest()},'operator_env':{'LOCAL_OVERRIDES':str(pkg/'local-overrides.sh'),'NATIVE_DRWA_STARTUP_RECORD':anchor,'NATIVE_DRWA_OVERLAY':str(cfg/'drwa.toml')},'operator_argv':op,'monitor_sha256':digest(assembly/'monitor.sh'),'monitor_python_sha256':digest(assembly/'monitor.py'),'scope':'owner-entry-154-synthetic-localnet-only','overlay_sha256':digest(cfg/'drwa.toml')}
 if qualification is not None:
  manifest['node_build_selection']=bound_selection(qualification,release,manifest['node'],members['node/node'])
+ manifest['d16_native_receipt_contract']=NATIVE_RECEIPT_CONTRACT
 if (assembly/'lifecycle-runtime.sha256').is_file():
  manifest['lifecycle_runtime_sha256']=digest(assembly/'lifecycle-runtime.sha256')
  manifest['operator_argv']['health']['timeout_seconds']=500
@@ -232,6 +248,11 @@ elif SP2_13_PROCEDURES[sp2_13] is not None:
 if sp218 is not None:
  if 'ordinary_runtime_sha256' not in manifest: raise ValueError('SP2-18 ordinary runtime missing')
  shutil.copy2(src/'sp218_launch.py',operator/'sp218_launch.py')
+ shutil.copy2(src/'sp218_qualified_launch_startup_view.py',operator/'sp218_qualified_launch_startup_view.py')
+ qualified=operator/'sp218_qualified_launch_startup_view.py'
+ if digest(qualified)!='8c66a0f14f9daebee2b93dd35fa7b5cf143ae3a3bd957cfd9d6ea30856fe050a':
+  raise ValueError('SP2-18 historical qualified operator differs')
+ manifest['sp218_qualified_operator']={'sha256':digest(qualified),'bytes':qualified.stat().st_size}
  launcher=operator/'sp218_launch.py'
  manifest['sp218_launcher']={'sha256':digest(launcher),'bytes':launcher.stat().st_size}
  manifest['sp218_observation_segment']=sp218['name']

@@ -323,7 +323,11 @@ if [[ "$p7_runner" == 1 ]]; then
   PYTHONDONTWRITEBYTECODE=1 python3 "$here/op01-check-procedures.py" "$pkg"
  fi
 fi
-PYTHONDONTWRITEBYTECODE=1 python3 "$here/write-overrides.py" "$a"
+if [[ "$mode" == --d16-qualification ]]; then
+ PYTHONDONTWRITEBYTECODE=1 python3 "$here/write-overrides.py" "$a" --d16-qualification
+else
+ PYTHONDONTWRITEBYTECODE=1 python3 "$here/write-overrides.py" "$a"
+fi
 export LOCAL_OVERRIDES="$pkg/local-overrides.sh"
 bash "$a/pinned/node-source/scripts/testnet/config.sh" >"$a/config-generation.log" 2>&1
 # Keep the actual generator before the final sealed filegen replaces it.
@@ -345,7 +349,11 @@ for item in 'node node/node' 'termui node/termui' 'seednode seednode/seednode' '
 done
 cp -a "$a/pinned/native-vm" "$pkg/native-vm"
 cfg="$pkg/node/config"
-python3 "$here/configure.py" "$cfg"
+if [[ "$mode" == --d16-qualification ]]; then
+ python3 "$here/configure.py" "$cfg" --d16-qualification
+else
+ python3 "$here/configure.py" "$cfg"
+fi
 if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
  python3 -I -B "$here/lifecycle/sp218_observations.py" configure-guardian "$cfg"
 fi

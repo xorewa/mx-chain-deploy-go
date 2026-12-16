@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -25,7 +26,7 @@ class PackageTests(unittest.TestCase):
         self.pkg=self.root/'package'; self.cfg=self.pkg/'node/config'
         self.cfg.mkdir(parents=True)
 
-    def config_fixture(self):
+    def config_fixture(self, qualification=False):
         c=self.cfg
         main='''    ChainParametersByEpoch = [
         { EnableEpoch = 0, RoundDuration = 4000, RoundsPerEpoch = 15 },
@@ -37,6 +38,10 @@ EnableRound = 440
 Round = 440
 Round = 440
 Round = 440
+[StoragePruning]
+    NumEpochsToKeep = 4
+    NumActivePersisters = 3
+    AssumedPeersNumActivePersisters = 3
 '''
         for role in ('observer','validator'):
             (c/f'config_{role}.toml').write_text(main)
@@ -44,11 +49,18 @@ Round = 440
         (c/'enableEpochs.toml').write_text('[EnableEpochs]\nESDTMetadataContinuousCleanupEnableEpoch=1\n[GasSchedule]\nGasScheduleByEpochs = [{StartEpoch=0,FileName="gasScheduleV9.toml"}]\n')
         (c/'gasSchedules').mkdir()
         (c/'gasSchedules/gasScheduleV9.toml').write_text('[MetaChainSystemSCsCost]\nESDTIssue=50000000\nESDTOperations=50000000\n')
-        r=run('configure.py',c); self.assertEqual(r.returncode,0,r.stderr)
+        r=run('configure.py',c,*(['--d16-qualification'] if qualification else [])); self.assertEqual(r.returncode,0,r.stderr)
         r=run('make-synthetic-inputs.py',c); self.assertEqual(r.returncode,0,r.stderr)
 
     def test_config_inputs_and_tamper_refusal(self):
         self.config_fixture()
+        import re, tomllib
+        for role in ('validator', 'observer'):
+            source=(self.cfg/f'config_{role}.toml').read_text()
+            pruning=tomllib.loads(re.search(r'(?ms)^\[StoragePruning\]\n.*?(?=^\[|\Z)',source).group())['StoragePruning']
+            self.assertEqual(pruning['NumActivePersisters'],4)
+            self.assertEqual(pruning['AssumedPeersNumActivePersisters'],4)
+            self.assertEqual(pruning['NumEpochsToKeep'],4)
         inputs=json.loads((self.cfg/'drwa-synthetic-inputs.json').read_text())
         self.assertEqual(inputs['initial_programme_limits']['Records'],128)
         self.assertEqual(inputs['lifecycle']['scope'],'pending-decision-synthetic-localnet-only')
@@ -57,6 +69,43 @@ Round = 440
         self.assertNotEqual(run('configure.py',self.cfg).returncode,0)
         (self.cfg/'drwa.toml').write_text('invalid')
         self.assertNotEqual(run('make-synthetic-inputs.py',self.cfg).returncode,0)
+
+    def test_d16_and_ordinary_select_four_active_storage_epochs(self):
+        for qualification in (False, True):
+            with self.subTest(qualification=qualification):
+                with tempfile.TemporaryDirectory() as root:
+                    original = self.cfg
+                    self.cfg = Path(root)/'node/config'
+                    self.cfg.mkdir(parents=True)
+                    try:
+                        self.config_fixture(qualification=qualification)
+                        for role in ('validator', 'observer'):
+                            main = (self.cfg/f'config_{role}.toml').read_text()
+                            self.assertEqual(main.count('    NumActivePersisters = 4\n'), 1)
+                            self.assertEqual(main.count('    AssumedPeersNumActivePersisters = 4\n'), 1)
+                        args = ['--d16-qualification'] if qualification else []
+                        self.assertNotEqual(run('configure.py', self.cfg, *args).returncode, 0)
+                    finally:
+                        self.cfg = original
+
+    def test_config_refuses_storage_width_drift_before_writing_either_role(self):
+        self.config_fixture()
+        import re
+        for role in ('validator', 'observer'):
+            source=self.cfg/f'config_{role}.toml'
+            baseline=source.read_text()
+            # Restore only the input shape that configure accepts, then
+            # corrupt the other role and prove neither output is written.
+            for other in ('validator', 'observer'):
+                path=self.cfg/f'config_{other}.toml'
+                text=re.sub(r'(?m)^(    (?:NumActivePersisters|AssumedPeersNumActivePersisters) = )4$',r'\g<1>3',path.read_text())
+                text=re.sub(r'(?<![A-Za-z0-9_])((?:EnableRound|StartRound|Round) = )40(?=,|\s|$)',r'\g<1>440',text)
+                path.write_text(text)
+            source.write_text(re.sub(r'(?m)^(    NumActivePersisters = )3$',r'\g<1>2',source.read_text()))
+            before={r:(self.cfg/f'config_{r}.toml').read_bytes() for r in ('validator','observer')}
+            self.assertNotEqual(run('configure.py',self.cfg).returncode,0)
+            self.assertEqual(before,{r:(self.cfg/f'config_{r}.toml').read_bytes() for r in ('validator','observer')})
+            source.write_text(baseline)
 
     def test_proxy_proof_overlay_only_changes_selected_generated_route(self):
         cfg=self.pkg/'proxy/config/apiConfig'
@@ -258,6 +307,21 @@ Round = 440
         self.assertNotIn('DRWADeploymentIdentity',(self.cfg/'config_validator.toml').read_text())
         inventory_path.write_bytes(inventory_before)
         member.write_bytes(before)
+        sock=socket.socket(socket.AF_UNIX)
+        socket_path=self.pkg/'operator.sock'
+        sock.bind(str(socket_path))
+        sock.close()
+        refused=run('seal-package.py',self.root,self.root)
+        self.assertNotEqual(refused.returncode,0)
+        self.assertIn(b'nonregular member',refused.stderr)
+        socket_path.unlink()
+        main=self.cfg/'config_observer.toml'
+        original=main.read_text()
+        main.write_text(original.replace('    NumActivePersisters = 4','    NumActivePersisters = 3',1))
+        refused=run('seal-package.py',self.root,self.root)
+        self.assertNotEqual(refused.returncode,0)
+        self.assertIn(b'DRWA active storage width differs',refused.stderr)
+        main.write_text(original)
         r=run('seal-package.py',self.root,self.root); self.assertEqual(r.returncode,0,r.stderr)
         manifest=json.loads((self.root/'manifest.json').read_text())
         records=b''.join(v['sha256'].encode()+b'  ./'+k.encode()+b'\0' for k,v in sorted(manifest['members'].items()))

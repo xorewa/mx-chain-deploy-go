@@ -12,7 +12,7 @@ import threading
 import time
 import tomllib
 
-qualified_path = Path(__file__).with_name("launch_startup_view.py")
+qualified_path = Path(__file__).with_name("sp218_qualified_launch_startup_view.py")
 if (qualified_path.is_symlink() or
         hashlib.sha256(qualified_path.read_bytes()).hexdigest() != "8c66a0f14f9daebee2b93dd35fa7b5cf143ae3a3bd957cfd9d6ea30856fe050a"):
     raise SystemExit("SP2-18 qualified operator differs from 310a006c9e")
@@ -43,7 +43,8 @@ def verify_launcher(man, manifest_path):
         raise SystemExit("SP2-18 candidate ordinary manifest differs")
     directory = manifest_path.parent / "operator"
     for name, want in (("sp218_launch.py", man.get("sp218_launcher")),
-                       ("launch_startup_view.py", man["frozen_operator"]["members"]["launch_startup_view.py"])):
+                       ("launch_startup_view.py", man["frozen_operator"]["members"]["launch_startup_view.py"]),
+                       ("sp218_qualified_launch_startup_view.py", man.get("sp218_qualified_operator"))):
         path = directory / name
         if path.is_symlink() or not path.is_file():
             raise SystemExit("SP2-18 launcher unavailable: " + name)

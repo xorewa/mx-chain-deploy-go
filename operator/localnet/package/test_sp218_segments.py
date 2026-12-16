@@ -14,13 +14,14 @@ import sp218_launch as launcher
 import sp218_restart
 
 class SegmentsTest(unittest.TestCase):
-    def test_qualified_sp213_payload_is_byte_identical_to_310a006c9e(self):
-        # SHA-256 of the exact reviewed blobs in 310a006c9e3e71ca41fd6721553623ee035b3be4.
+    def test_qualified_sp213_payload_and_native_grace_description_are_pinned(self):
+        # Original reviewed blobs are from 310a006c9e3e71ca41fd6721553623ee035b3be4.
+        # role_restart.py has the signed a570381 native-grace description correction only.
         expected = {
-            'package/lifecycle/role_restart.py': '79b166e6373263030b86e0f079345059b82006a55d9af7291686e64f8756fc9e',
+            'package/lifecycle/role_restart.py': '63d45b31aa77b73ff7699a673c761dda7c09a2b728f29d5b0ac109b17db1ad2c',
             'package/lifecycle/restart_procedure.py': '02708ae55b98b3cec0bebb3b69be1b7112e10d84363eea472b2f6626e4880f5a',
             'package/lifecycle/ordinary-canonical.mjs': 'f224a65800c63f2d5988bb83de4ea29993666c22950086fa96cfabc28d487ba8',
-            'launch_startup_view.py': '8c66a0f14f9daebee2b93dd35fa7b5cf143ae3a3bd957cfd9d6ea30856fe050a',
+            'sp218_qualified_launch_startup_view.py': '8c66a0f14f9daebee2b93dd35fa7b5cf143ae3a3bd957cfd9d6ea30856fe050a',
             'package/templates/monitor.sh': '0493ebbb0bf2f641ce65ba208aa7233c8fef020674cd61d6bd0f1022cc635694',
         }
         for name, digest in expected.items():
@@ -346,7 +347,8 @@ class SegmentsTest(unittest.TestCase):
             self.assertEqual(man['sp2_13_op05_roles'],[[0,'observer'],[0,'validator'],[1,'observer'],[1,'validator']])
             self.assertNotIn('sp2_13_procedures',man)
             for name,record in [('sp218_launch.py',man['sp218_launcher']),
-                                ('launch_startup_view.py',man['frozen_operator']['members']['launch_startup_view.py'])]:
+                                ('launch_startup_view.py',man['frozen_operator']['members']['launch_startup_view.py']),
+                                ('sp218_qualified_launch_startup_view.py',man['sp218_qualified_operator'])]:
                 content=(fx.root/'operator'/name).read_bytes()
                 self.assertEqual(record,{'sha256':hashlib.sha256(content).hexdigest(),'bytes':len(content)})
                 self.assertEqual(content,(HERE.parent/name).read_bytes())
@@ -355,7 +357,7 @@ class SegmentsTest(unittest.TestCase):
             spec=importlib.util.spec_from_file_location('selected_launcher',fx.root/'operator/sp218_launch.py')
             selected=importlib.util.module_from_spec(spec);spec.loader.exec_module(selected)
             selected.verify_launcher(man,fx.root/'manifest.json')
-            for name in ('sp218_launch.py','launch_startup_view.py'):
+            for name in ('sp218_launch.py','launch_startup_view.py','sp218_qualified_launch_startup_view.py'):
                 path=fx.root/'operator'/name
                 old=path.read_bytes()
                 path.write_bytes(old+b'\n# changed')

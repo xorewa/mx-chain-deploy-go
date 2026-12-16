@@ -32,7 +32,7 @@ case "$mode" in
  session)
   [[ $# == 4 && "$4" == "$native" ]] || { echo "owner-sealed digest differs" >&2; exit 2; }
   python3 "$here/ports-clear.py" "$a" "${DRWA_PROGRAMME_ROOT:?programme process-scope root required}"
-  target=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["clock"]["genesis_start"]-45)' "$m")
+  target=$(PYTHONDONTWRITEBYTECODE=1 python3 "$here/staged-window.py" start-target "$a")
   now=$(date +%s); if (( target > now )); then sleep "$((target-now))"; fi
   python3 "$here/ports-clear.py" "$a" "${DRWA_PROGRAMME_ROOT:?programme process-scope root required}"
   rc=0

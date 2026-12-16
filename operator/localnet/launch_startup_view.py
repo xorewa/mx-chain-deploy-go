@@ -75,10 +75,16 @@ v2 timing record: the inner runner records began_unix and ended_unix for every s
 start_began_unix (the start step's began_unix) and start_inside_window (manifest clock.operator_window,
 inclusive bounds as W1); a run whose start began outside the window, or never began, is reported outside.
 """
-import hashlib, json, os, re, subprocess, sys, threading, time, tomllib
+import hashlib, json, os, re, socket, struct, subprocess, sys, threading, time, tomllib
 from pathlib import Path
 
 RELEASE = "/opt/original-generation-release"
+NATIVE_RECEIPT_SCHEMA = "drwa-d16-native-role-receipt-v1"
+NATIVE_RECEIPT_SOCKET = "d16-receipt.sock"
+NATIVE_ROLE_IDS = tuple([f"validator{i}" for i in range(8)] + [f"observer{i}" for i in range(4)])
+NATIVE_OBSERVATION_PREFIX = "DRWA_D16_QUALIFICATION_V1 "
+NATIVE_PHASES = ("pre_genesis_original_store", "pre_genesis_account", "canonical_genesis",
+                 "finality_evidence_retention_installation", "post_startup")
 SELFTEST = "--lane-t-view-selftest"
 # L6/L8 copy: admitted runtime and SDK checkout (tools/TOOLS.md of SP2-81C) and the driver next to this file.
 OPERATOR_ROOT = Path(__file__).resolve().parent
@@ -603,7 +609,27 @@ def operator_window_check(man, now):
 
 
 INNER = r'''
-import json, subprocess, sys, time
+import json, os, subprocess, sys, time
+from pathlib import Path
+
+def live_roles(guard):
+    image = os.stat(guard["executable"])
+    found = {r["id"]: [] for r in guard["roles"]}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit(): continue
+        proc = Path("/proc") / entry
+        try:
+            exe = os.stat(proc / "exe")
+            if (exe.st_dev, exe.st_ino) != (image.st_dev, image.st_ino): continue
+            if os.readlink(proc / "cwd") != guard["cwd"]: continue
+            argv = [os.fsdecode(v) for v in (proc / "cmdline").read_bytes().split(b"\0") if v]
+            if argv.count("-working-directory") != 1: continue
+            wd = argv[argv.index("-working-directory") + 1]
+            for role in guard["roles"]:
+                if wd == role["working_directory"]: found[role["id"]].append(int(entry))
+        except (OSError, IndexError, ValueError): continue
+    return found
+
 plan = json.load(open(sys.argv[1])); results = []; started = False; failed = False
 for step in plan["steps"]:
     if failed and step["name"] not in ("shutdown", "sp213exit"): continue
@@ -617,8 +643,20 @@ for step in plan["steps"]:
         rc = "timeout"
     except OSError as error:
         rc = "unavailable: " + type(error).__name__
-    results.append({"name": step["name"], "argv": step["argv"], "cwd": step["cwd"], "exit": rc,
-                    "began_unix": began, "ended_unix": time.time()})
+    result = {"name": step["name"], "argv": step["argv"], "cwd": step["cwd"], "exit": rc,
+              "began_unix": began, "ended_unix": time.time()}
+    if step["name"] == "start" and rc == 0 and plan.get("native_role_guard"):
+        guard = plan["native_role_guard"]
+        until = time.monotonic() + 3
+        while True:
+            found = live_roles(guard)
+            if all(len(pids) == 1 for pids in found.values()) or time.monotonic() >= until: break
+            time.sleep(0.1)
+        result["native_role_guard"] = {"present": sorted(k for k, pids in found.items() if len(pids) == 1),
+                                       "missing": sorted(k for k, pids in found.items() if not pids),
+                                       "duplicate": sorted(k for k, pids in found.items() if len(pids) > 1)}
+        if any(len(pids) != 1 for pids in found.values()): result["exit"] = rc = 1
+    results.append(result)
     failed = failed or rc != 0
 links = subprocess.run(["/usr/sbin/ip", "-j", "link", "show"], capture_output=True, text=True).stdout
 start_began = next((r["began_unix"] for r in results if r["name"] == "start"), None)
@@ -629,6 +667,47 @@ json.dump({"results": results, "interfaces": [l["ifname"] for l in json.loads(li
            "start_began_unix": start_began, "operator_window": window, "start_inside_window": inside},
           open(plan["out"] + "/RESULT.json", "w"), indent=1)
 sys.exit(1 if failed else 0)
+'''
+
+# The native terminal script addresses panes by an increasing numeric index.
+# Tmux reuses that index when an earlier role exits. Keep the native script
+# byte-identical and route only its immediately following send-keys calls to
+# the stable ID returned by its most recent split-window. A dead new pane
+# still refuses the send, and the ordinary health check still requires every
+# role. This wrapper runs only inside a selected D16 session view.
+STABLE_PANE_TMUX = r'''#!/bin/bash
+set -euo pipefail
+if (( $# < 5 )); then
+  exec /usr/bin/tmux "$@"
+fi
+if [[ $1 != -f || $2 != /dev/null || $3 != -S || $4 != "$TMUX_SOCKET" ]]; then
+  exec /usr/bin/tmux "$@"
+fi
+prefix=("$1" "$2" "$3" "$4")
+shift 4
+op=$1; shift
+case "$op" in
+  split-window)
+    if [[ $# == 2 && $1 == -t && $2 =~ ^[A-Za-z0-9-]+:[0-9]+$ ]]; then
+      pane=$(/usr/bin/tmux "${prefix[@]}" split-window -P -F '#{pane_id}' "$@")
+      [[ $pane =~ ^%[0-9]+$ ]]
+      state=${DRWA_TMUX_PANE_STATE:?}
+      printf '%s %s\n' "$2" "$pane" > "$state.$$"
+      mv -f -- "$state.$$" "$state"
+      exit 0
+    fi
+    exec /usr/bin/tmux "${prefix[@]}" "$op" "$@" ;;
+  send-keys)
+    if [[ $# -ge 3 && $1 == -t && $2 =~ ^([A-Za-z0-9-]+:[0-9]+)\.[0-9]+$ && -f ${DRWA_TMUX_PANE_STATE:-} ]]; then
+      requested_window=${BASH_REMATCH[1]}
+      read -r split_window pane < "$DRWA_TMUX_PANE_STATE"
+      if [[ $requested_window == "$split_window" && $pane =~ ^%[0-9]+$ ]]; then
+        exec /usr/bin/tmux "${prefix[@]}" send-keys -t "$pane" "${@:3}"
+      fi
+    fi
+    exec /usr/bin/tmux "${prefix[@]}" "$op" "$@" ;;
+  *) exec /usr/bin/tmux "${prefix[@]}" "$op" "$@" ;;
+esac
 '''
 
 
@@ -695,6 +774,212 @@ def publisher(stop, bwrap_pid, roles, facts, adm, staging, log, selftest):
                 log.setdefault("skipped", []).append({"pid": pid, "error": repr(err)[:200]})
         time.sleep(0.02)
     log["issued"] = issued
+
+
+def _unique_json(raw):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate native receipt field")
+            result[key] = value
+        return result
+    return json.loads(raw, object_pairs_hook=unique)
+
+
+def _native_receipt_wire(connection):
+    connection.settimeout(2)
+    raw = b""
+    while True:
+        chunk = connection.recv(65536)
+        if not chunk:
+            break
+        if len(raw) + len(chunk) > 1 << 19:
+            raise ValueError("native receipt bytes unavailable or oversized")
+        raw += chunk
+    if raw.count(b"\n") != 1 or not raw.endswith(b"\n"):
+        raise ValueError("native receipt frame differs")
+    return raw
+
+
+def _selected_log_contains(file, line):
+    needle = line.encode()
+    digest = hashlib.sha256()
+    tail = b""
+    found = False
+    with file.open("rb") as stream:
+        while chunk := stream.read(65536):
+            digest.update(chunk)
+            block = tail + chunk
+            found = found or needle in block
+            tail = block[-(len(needle) - 1):] if len(needle) > 1 else b""
+    return found, digest.hexdigest()
+
+
+class NativeReceiptCollector:
+    """Kernel-credentialed local evidence channel for the tagged node only."""
+
+    def __init__(self, adm, roles, facts):
+        self.roles = {r["id"]: r for r in roles}
+        self.role_count = len(roles)
+        self.facts = facts
+        self.receipts = []
+        self.errors = []
+        self.stop = threading.Event()
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.path = adm / NATIVE_RECEIPT_SOCKET
+        # AF_UNIX limits the *bind syscall argument* to 108 bytes. The sealed
+        # assembly path may be longer; bind through this process's directory
+        # fd while the socket file still resides in the private admission dir.
+        directory_fd = os.open(adm, os.O_PATH | os.O_DIRECTORY)
+        try:
+            self.sock.bind(f"/proc/self/fd/{directory_fd}/{NATIVE_RECEIPT_SOCKET}")
+        finally:
+            os.close(directory_fd)
+        os.chmod(self.path, 0o600)
+        self.sock.listen(24)
+        self.sock.settimeout(0.1)
+        self.thread = None
+
+    def start(self, bwrap_pid):
+        self.thread = threading.Thread(target=self._run, args=(bwrap_pid,))
+        self.thread.start()
+
+    def close(self):
+        self.stop.set()
+        self.thread.join()
+        self.sock.close()
+
+    def _run(self, bwrap_pid):
+        while True:
+            try:
+                connection, _ = self.sock.accept()
+            except socket.timeout:
+                if self.stop.is_set():
+                    return
+                continue
+            except OSError:
+                self.errors.append("native receipt accept failed")
+                return
+            with connection:
+                try:
+                    self.receipts.append(self._read(connection, bwrap_pid))
+                except Exception as err:
+                    # Any unexpected parser or process-inspection failure also
+                    # invalidates the complete aggregate at seal.
+                    self.errors.append(str(err)[:160])
+
+    def _read(self, connection, bwrap_pid):
+        peer = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        pid, uid, gid = struct.unpack("3i", peer)
+        if uid != os.geteuid() or gid != os.getegid() or not descends(pid, bwrap_pid):
+            raise ValueError("native receipt sender is not a selected child")
+        proc = Path("/proc") / str(pid)
+        image, executable = os.stat(proc / "exe"), os.stat(self.facts["node_binary"])
+        if (image.st_dev, image.st_ino) != (executable.st_dev, executable.st_ino):
+            raise ValueError("native receipt executable differs")
+        stat = (proc / "stat").read_text()
+        ticks = int(stat[stat.rindex(")") + 1:].split()[19])
+        status = dict(line.split(":\t", 1) for line in (proc / "status").read_text().splitlines() if ":\t" in line)
+        inside_pid = int(status["NSpid"].split()[-1])
+        argv = [os.fsdecode(arg) for arg in (proc / "cmdline").read_bytes().split(b"\0")[:-1]]
+        if "-working-directory" not in argv:
+            raise ValueError("native receipt role argv unavailable")
+        wd = argv[argv.index("-working-directory") + 1]
+        matches = [role for role in self.roles.values() if role["working_directory"] == wd]
+        if len(matches) != 1:
+            raise ValueError("native receipt role selection differs")
+        role = matches[0]
+        if (argv != role["argv"][3:] or os.readlink(proc / "cwd") != role["cwd"]):
+            raise ValueError("native receipt selected argv or working directory differs")
+        writer_fds = set()
+        for fd in (proc / "fd").iterdir():
+            try:
+                target = os.readlink(fd)
+                if target.startswith(wd + "/logs/"):
+                    fields = dict(line.split(":\t", 1) for line in
+                                  (proc / "fdinfo" / fd.name).read_text().splitlines() if ":\t" in line)
+                    flags = int(fields["flags"], 8)
+                    if (flags & os.O_ACCMODE) not in (os.O_WRONLY, os.O_RDWR):
+                        continue
+                    info = os.stat(fd)
+                    writer_fds.add((info.st_dev, info.st_ino))
+            except OSError:
+                pass
+        if not writer_fds:
+            raise ValueError("native receipt sender has no selected file logger")
+        raw = _native_receipt_wire(connection)
+        receipt = _unique_json(raw)
+        if (set(receipt) != {"schema", "role", "accepted_grant_sha256", "process_pid", "writer",
+                             "writer_directory", "observation_line"}
+                or receipt["schema"] != NATIVE_RECEIPT_SCHEMA or receipt["role"] != role["id"]
+                or receipt["process_pid"] != inside_pid or receipt["writer"] != "configured-file-logger"
+                or receipt["writer_directory"] != wd + "/logs"
+                or not re.fullmatch(r"[0-9a-f]{64}", receipt["accepted_grant_sha256"])):
+            raise ValueError("native receipt binding differs")
+        line = receipt["observation_line"]
+        if not isinstance(line, str) or not line.startswith(NATIVE_OBSERVATION_PREFIX):
+            raise ValueError("native receipt observation unavailable")
+        observation = _unique_json(line[len(NATIVE_OBSERVATION_PREFIX):])
+        if (observation.get("phase") not in NATIVE_PHASES or
+                observation.get("binding", {}).get("role") != role["id"] or
+                observation["binding"].get("startup_record_sha256") != self.facts["startup_record_sha256"]):
+            raise ValueError("native receipt observation binding differs")
+        return {"role": role["id"], "host_pid": pid, "start_ticks": ticks, "inside_pid": inside_pid,
+                "writer_fds": writer_fds, "grant_sha256": receipt["accepted_grant_sha256"],
+                "phase": observation["phase"], "line": line, "wire_sha256": hashlib.sha256(raw).hexdigest()}
+
+    def seal(self, issued, out, manifest_sha256, native_sha256):
+        """Refuse the entire aggregate on any missing or unauthenticated role phase."""
+        if (self.errors or self.role_count != 12 or set(self.roles) != set(NATIVE_ROLE_IDS) or
+                set(issued) != set(self.roles) or len(self.receipts) != 12 * len(NATIVE_PHASES)):
+            raise ValueError("complete authenticated native receipt roster unavailable")
+        by_role = {role: [] for role in self.roles}
+        for entry in self.receipts:
+            role = entry["role"]
+            grant = issued[role]
+            raw = (json.dumps(grant["grant"], indent=2) + "\n").encode()
+            if (entry["host_pid"] != grant["host_pid"] or
+                    entry["start_ticks"] != grant["grant"]["subject"]["start_ticks"] or
+                    entry["inside_pid"] != grant["grant"]["subject"]["pid"] or
+                    entry["grant_sha256"] != hashlib.sha256(raw).hexdigest()):
+                raise ValueError("native receipt grant acceptance differs")
+            files = [p for p in Path(self.roles[role]["view_logs"]).iterdir() if p.is_file() and not p.is_symlink()]
+            matched = False
+            for file in files:
+                info = file.stat()
+                if (info.st_dev, info.st_ino) in entry["writer_fds"]:
+                    contains, log_digest = _selected_log_contains(file, entry["line"])
+                else:
+                    contains = False
+                if contains:
+                    matched = True
+                    break
+            if not matched:
+                raise ValueError("native receipt selected log writer or bytes differ")
+            entry["selected_log_sha256"] = log_digest
+            by_role[role].append(entry)
+        public = []
+        for role in sorted(by_role):
+            entries = by_role[role]
+            if tuple(e["phase"] for e in entries) != NATIVE_PHASES:
+                raise ValueError("native receipt phase sequence incomplete or duplicated")
+            public.append({"role": role, "accepted_grant_sha256": entries[0]["grant_sha256"],
+                           "writer": "configured-file-logger",
+                           "phases": [{"phase": e["phase"], "receipt_sha256": e["wire_sha256"],
+                        "selected_log_sha256": e["selected_log_sha256"],
+                        "observation_sha256": hashlib.sha256(e["line"].encode()).hexdigest(),
+                        "observation_line": e["line"]} for e in entries]})
+        aggregate = {"schema": "drwa-d16-authenticated-native-aggregate-v1", "manifest_sha256": manifest_sha256,
+                     "native_package_sha256": native_sha256, "roles": public,
+                     "native_grant_acceptance_established": True, "aggregate_output_origin_established": True}
+        target = out / "NATIVE_D16_AGGREGATE.json"
+        with target.open("x") as file:
+            json.dump(aggregate, file, sort_keys=True, indent=2)
+            file.write("\n")
+            file.flush()
+            os.fsync(file.fileno())
+        return {"path": str(target), "sha256": hashlib.sha256(target.read_bytes()).hexdigest()}
 
 
 
@@ -982,6 +1267,10 @@ def main():
     if hashlib.sha256(raw).hexdigest() != digest:
         raise SystemExit("manifest digest differs")
     man = json.loads(raw)
+    if "node_build_selection" in man and man.get("d16_native_receipt_contract") != {
+            "schema": NATIVE_RECEIPT_SCHEMA, "socket_leaf": NATIVE_RECEIPT_SOCKET,
+            "required_roles": 12, "phases": list(NATIVE_PHASES)}:
+        raise SystemExit("sealed D16 native receipt contract unavailable")
     root = Path(man["package_root"]); env_m = man["operator_env"]
     anchor = env_m["NATIVE_DRWA_STARTUP_RECORD"]; overlay = env_m["NATIVE_DRWA_OVERLAY"]
     identity = man["native_package_identity"]["sha256"]
@@ -1030,12 +1319,20 @@ def main():
             src = view / Path(target).relative_to(nwd); src.mkdir(parents=True)
             role_mounts += ["--bind", str(src), target]
         roles.append({"id": r["id"], "working_directory": wd, "database": db, "writer_leaves": leaves,
-                      "view_database": str(view / Path(db).relative_to(nwd))})
+                      "argv": r["argv"], "cwd": r["cwd"],
+                      "view_database": str(view / Path(db).relative_to(nwd)),
+                      "view_logs": str(view / Path(wd, "logs").relative_to(nwd))})
     facts = {"chain_id": rec["ChainID"], "identity_sha256": rec["Identity"]["SHA256"], "startup_record_sha256": record_sha,
              "max_bytes": rec["OriginalReleaseMaxBytes"], "wait_ms": rec["OriginalReleaseWaitMilliseconds"],
              "node_binary": str(root / "node/node"), "python": os.path.realpath("/usr/bin/python3")}
     path = "/usr/bin:/bin:/usr/sbin"
-    if mode == "diagnose":
+    if mode == "session" and "node_build_selection" in man:
+        bindir = work / "bin"; bindir.mkdir()
+        wrapper = bindir / "tmux"
+        wrapper.write_text(STABLE_PANE_TMUX)
+        wrapper.chmod(0o700)
+        path = str(bindir) + ":" + path
+    elif mode == "diagnose":
         panes = out / "panes"; panes.mkdir(); bindir = work / "bin"; bindir.mkdir()
         wrapper = bindir / "tmux"
         wrapper.write_text("""#!/bin/bash
@@ -1113,9 +1410,16 @@ exit $rc
             steps.append(sp213_step(name, man, manifest_path, digest, out, facts["python"]))
         else:
             steps.append({"name": name, "argv": op[name]["argv"], "cwd": op[name]["cwd"], "timeout": op[name]["timeout_seconds"]})
+    role_guard = None
+    if mode == "session" and "node_build_selection" in man:
+        role_guard = {"executable": facts["node_binary"], "cwd": str(root / "node"),
+                      "roles": [{"id": r["id"], "working_directory": r["working_directory"]} for r in roles]}
     (work / "plan.json").write_text(json.dumps({"steps": steps, "out": str(out), "operator_window":
-                                                (window_record or {}).get("operator_window")}, indent=1) + "\n")
+                                                (window_record or {}).get("operator_window"),
+                                                "native_role_guard": role_guard}, indent=1) + "\n")
     env = {"PATH": path, "LC_ALL": "C.UTF-8", "HOME": str(work), "TERM": "xterm"} | env_m
+    if mode == "session" and "node_build_selection" in man:
+        env["DRWA_TMUX_PANE_STATE"] = str(work / "pane-state")
     argv = ["/usr/bin/bwrap", "--die-with-parent", "--new-session", "--unshare-all", "--cap-drop", "ALL", "--clearenv"]
     for k, v in env.items(): argv += ["--setenv", k, v]
     argv += ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
@@ -1128,13 +1432,18 @@ exit $rc
                                                    "roles": roles, "facts": facts,
                                                    "operator_window_check": window_record,
                                                    "p9_addresses": p9_record}, indent=1) + "\n")
+    collector = NativeReceiptCollector(adm, roles, facts) if mode in ("session", "diagnose") and "node_build_selection" in man else None
     child = subprocess.Popen(argv, stdin=subprocess.DEVNULL)
+    if collector is not None:
+        collector.start(child.pid)
     stop = threading.Event(); log = {}
     thread = threading.Thread(target=publisher, args=(stop, child.pid, roles, facts, adm, staging, log, mode == "viewtest"))
     thread.start()
     client_thread = threading.Thread(target=private_lifecycle_publisher, args=(stop, child.pid, client_source, facts, adm, staging, log))
     client_thread.start()
     rc = child.wait(); stop.set(); thread.join(); client_thread.join()
+    if collector is not None:
+        collector.close()
     (out / "PUBLISHER.json").write_text(json.dumps(log, indent=1) + "\n")
     try:
         inner_result = json.loads((out / "RESULT.json").read_text())
@@ -1147,6 +1456,18 @@ exit $rc
     issuance = d16_role_grant_issuance(man, digest, mode, facts, roles, rec, log.get("issued"))
     if issuance is not None:
         summary["d16_role_grant_issuance"] = issuance
+    if collector is not None:
+        try:
+            sealed = collector.seal(log.get("issued", {}), out, digest, identity)
+            summary["d16_authenticated_native_aggregate"] = sealed
+            summary["native_grant_acceptance_established"] = True
+            summary["aggregate_output_origin_established"] = True
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            summary["d16_authenticated_native_aggregate"] = None
+            summary["native_grant_acceptance_established"] = False
+            summary["aggregate_output_origin_established"] = False
+            summary["native_receipt_refusal"] = str(err)[:160]
+            rc = 1
     print(json.dumps(summary))
     return rc
 

@@ -26,10 +26,11 @@ device/inode, cwd and argv are verified again, so a reused pid can never receive
 Start: the upstream start functions cannot express Persisted (config.sh assembleNativeDRWAStartupConfigArgs always
 passes config_<role>.toml, which carries the programme inputs). The start therefore runs the role's running
 command in its sealed cwd with exactly two operands replaced, -config (restart main config) and
---drwa-startup-record (persisted record anchor), under the wrapper native mode applies to every node pane
-(scripts/testnet/include/terminal.sh:122 at 286d0e6590): `exec /usr/bin/timeout --signal=INT --kill-after=5s
-<limit> <command>`, the limit from nativeRuntimeLimit (terminal.sh:18-23), that is LOCALNET_MAX_SECONDS of the
-sealed package/local-overrides.sh (templates/local-overrides.sh:8). A start without that wrapper is refused.
+--drwa-startup-record (persisted record anchor), under its own five-second escalation wrapper. The original
+native panes use a 20-second stop grace after X74's startup correction; this persisted-restart path sends SIGINT
+to the verified child, never to its timeout wrapper, so its five-second escalation is not armed during a clean
+restart. Both wrappers use LOCALNET_MAX_SECONDS from sealed package/local-overrides.sh as the runtime limit.
+A persisted start without its exact wrapper is refused.
 """
 import hashlib
 import json
