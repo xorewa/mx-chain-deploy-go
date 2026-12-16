@@ -120,8 +120,9 @@ class Bindings(unittest.TestCase):
 
             def proof(self, manifest, shard, selected_root, key, fetch):
                 self.root, self.key = selected_root, key
-                return {"value": (plane.hex() if key == b"ELRONDDRWA@plane@state".hex()
-                                  else g6.hex()), "proofs": {"mainProof": ["aa"],
+                value = (plane if key == b"ELRONDDRWA@plane@state".hex() else
+                         bytes(8) if key == b"ELRONDDRWA@registry@count".hex() else g6)
+                return {"value": value.hex(), "proofs": {"mainProof": ["aa"],
                                                        "dataTrieProof": ["bb"]}}
 
         with tempfile.TemporaryDirectory() as temp:
@@ -131,13 +132,13 @@ class Bindings(unittest.TestCase):
             reader = FixtureParser()
             io = SimpleNamespace(assembly=Path(temp), op01_breg=reader)
             plan = {"breg_selection": {"genesis_meta_hash": genesis_hash,
-                                       "genesis_shard_hash": shard_hash},
+                                       "genesis_shard_hash": shard_hash, "shard": 0},
                     "genesis_install": {"key_hex": b.genesis_key().hex(),
                                         "value_sha256": hashlib.sha256(g6).hexdigest()}}
             observed = runner.NativeIO.genesis_preflight(io, {}, plan)
             self.assertEqual(observed["root_hash"], reader.root)
             self.assertEqual(observed["system_key_hex"], b.genesis_key().hex())
-            self.assertEqual(reader.key, b"ELRONDDRWA@plane@state".hex())
+            self.assertEqual(reader.key, b"ELRONDDRWA@registry@count".hex())
             self.assertEqual(observed["genesis_shard_hash"], shard_hash)
             self.assertEqual(observed["normal_plane_value_hex"], plane.hex())
             public["stateRootHash"] = "ff" * 32

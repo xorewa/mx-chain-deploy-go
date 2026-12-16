@@ -17,8 +17,8 @@ D=build/claude-sp213-composed-20261207/operator/localnet/package
 [[ "$(grep -c '' "$EV/SEALED.txt")" == 5 && "$(grep -m1 '^package_path=' "$EV/SEALED.txt")" == "package_path=$A" ]] || { echo SEALED_UNREADABLE; exit 2; }
 WANT=$(grep -m1 '^manifest_sha256=' "$EV/SEALED.txt" | cut -d= -f2)
 NATIVE=$(grep -m1 '^native_identity=' "$EV/SEALED.txt" | cut -d= -f2)
-read -r LO HI < <(python3 -I -B -c "import json,sys; print(*json.load(open(sys.argv[1]))['clock']['operator_window'])" "$A/manifest.json")
-[[ "$LO" =~ ^[0-9]+$ && "$HI" =~ ^[0-9]+$ && ${#WANT} == 64 && ${#NATIVE} == 64 ]] || { echo SEALED_UNREADABLE; exit 2; }
+read -r LO HI TARGET < <(python3 -I -B -c "import json,sys; c=json.load(open(sys.argv[1]))['clock']; g=c['genesis_start']; w=c['operator_window']; ok=type(g) is int and g>0 and type(w) is list and w==[g-240,g-15]; print(w[0],w[1],g-60) if ok else sys.exit(2)" "$A/manifest.json")
+[[ "$LO" =~ ^[0-9]+$ && "$HI" =~ ^[0-9]+$ && "$TARGET" =~ ^[0-9]+$ && ${#WANT} == 64 && ${#NATIVE} == 64 ]] || { echo SEALED_UNREADABLE; exit 2; }
 stamp() { date --iso-8601=seconds; }
 status() { echo "$(stamp) $1" >> "$EV/launch.status"; echo "$(stamp) $1"; }
 until [[ -f "$EV/ADMIT.txt" ]]; do
@@ -50,6 +50,11 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$D/staged-window.py" complete "$A" > "$S/comp
 echo $rc > "$EV/complete.exit"; [[ $rc == 0 ]] || { status "COMPLETE_EXIT_$rc"; exit 6; }
 bash "$D/run.sh" preflight "$A" build/$N-preflight > "$S/preflight.log" 2>&1; rc=$?
 echo $rc > "$EV/preflight.exit"; [[ $rc == 0 ]] || { status "PREFLIGHT_EXIT_$rc"; exit 7; }
+now=$(date +%s)
+if (( now > TARGET )); then echo "$(stamp) GENESIS_MINUS_60_TARGET_MISSED" | tee -a "$EV/admission.status"; exit 5; fi
+if (( TARGET > now )); then sleep $((TARGET - now)) || { echo "$(stamp) LAUNCH_WAIT_INTERRUPTED" | tee -a "$EV/admission.status"; exit 5; }; fi
+now=$(date +%s)
+if (( now < TARGET || now > HI )); then echo "$(stamp) WINDOW_CLOSED before session" | tee -a "$EV/admission.status"; exit 5; fi
 status SESSION_INVOKED
 DRWA_PROGRAMME_ROOT="$PWD" bash "$D/run.sh" session "$A" build/$N-session "$NATIVE" > "$S/session.log" 2>&1; rc=$?
 echo $rc > "$EV/session.exit"; status "SESSION_EXIT_$rc"

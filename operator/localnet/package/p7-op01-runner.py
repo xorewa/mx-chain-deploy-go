@@ -398,7 +398,9 @@ class NativeIO:
                 "fresh execution-shard genesis header hash differs")
         shard_fields = parser.proto(shard_raw)
         shard_root = parser.one(shard_fields, 15, 2)
-        require(parser.one(shard_fields, 1, 0, 0) == 0 and len(shard_root) == 32,
+        require(parser.one(shard_fields, 1, 0, 0) == 0 and
+                parser.one(shard_fields, 6, 0, 0) == plan["breg_selection"]["shard"] and
+                len(shard_root) == 32,
                 "fresh execution-shard genesis root absent or version differs")
         shard_public = parser.path(manifest, "observer1",
                                    "/block/by-nonce/0?withTxs=true&withLogs=true")["block"]
@@ -418,11 +420,16 @@ class NativeIO:
         require(len(plane) == 46 and plane[:14] == b"NORMAL" + bytes(8) and
                 plane[14:] != bytes(32),
                 "fresh native genesis NORMAL plane absent")
+        count_key = (b"ELRONDDRWA@registry@count").hex()
+        initial_count = parser.proof(manifest, 3, root, count_key, parser.path)
+        require(initial_count.get("value") == bytes(8).hex(),
+                "fresh native genesis registry count is not zero")
         return {"genesis_meta_hash": genesis, "root_hash": root,
                 "genesis_shard_hash": shard_hash, "shard_root_hash": shard_root.hex(),
                 "system_key_hex": key, "value_sha256": sha(expected),
                 "proof": proof, "normal_plane_key_hex": plane_key,
                 "normal_plane_value_hex": plane.hex(), "normal_plane_proof": plane_proof,
+                "registry_count_key_hex": count_key, "registry_count_proof": initial_count,
                 "public_block": public,
                 "shard_public_block": shard_public}
 
@@ -565,10 +572,13 @@ def capture_step(io, manifest, row, tx, tx_hash, prestate, folder):
             "readbacks": reads}
 
 
-def native_record_key(io, manifest, role, key, captured, folder, label):
+def native_record_key(io, manifest, role, key, captured, folder, label,
+                      address=SYSTEM_ACCOUNT):
     """One committed key read, verified against both account and data-trie roots."""
     require(type(key) is str and HEX.fullmatch(key), "native protected key unavailable")
-    path = f"/address/{SYSTEM_ACCOUNT}/key/{key}?onFinalBlock=true"
+    require(address in (SYSTEM_ACCOUNT, ESDT_SYSTEM_CONTRACT),
+            "native postflight account is not selected")
+    path = f"/address/{address}/key/{key}?onFinalBlock=true"
     before = io.observe(manifest, role, path)
     put_new(folder / (label + "-FINAL-READ.json"), before)
     info = before.get("blockInfo", {})
@@ -597,7 +607,7 @@ def native_record_key(io, manifest, role, key, captured, folder, label):
             block.get("stateRootHash") == canonical_root and root == canonical_root,
             "native final account/proof root differs from receipt committed header root")
     proof = io.observe(manifest, role,
-                       f"/proof/root-hash/{canonical_root}/address/{SYSTEM_ACCOUNT}/key/{key}")
+                       f"/proof/root-hash/{canonical_root}/address/{address}/key/{key}")
     put_new(folder / (label + "-PROOF.json"), proof)
     repeated = io.observe(manifest, role, path)
     put_new(folder / (label + "-FINAL-REPEAT.json"), repeated)
@@ -610,7 +620,7 @@ def native_record_key(io, manifest, role, key, captured, folder, label):
             type(proof.get("dataTrieRootHash")) is str and HASH.fullmatch(proof["dataTrieRootHash"]) and
             type(p.get("mainProof")) is list and p["mainProof"] and
             type(p.get("dataTrieProof")) is list and p["dataTrieProof"] and
-            io.verify_account_proof(manifest, verifier_role, canonical_root, SYSTEM_ACCOUNT, p["mainProof"]) and
+            io.verify_account_proof(manifest, verifier_role, canonical_root, address, p["mainProof"]) and
             io.verify_account_proof(manifest, verifier_role, proof["dataTrieRootHash"], key, p["dataTrieProof"]) and
             repeated == before,
             "native system record proof or repeated final read differs")
@@ -626,6 +636,58 @@ def native_record_key(io, manifest, role, key, captured, folder, label):
     return {"value": before["value"], "block_info": info, "block": block,
             "proof": proof, "key": key, "observer": role,
             "proof_verified": True}
+
+
+def registration_postflight(io, manifest, plan, captured, folder):
+    """Rooted first registration count, native zero supply and creator return."""
+    token = plan["target_token"]
+    require(type(token) is str and re.fullmatch(r"[A-Z0-9]+-[0-9a-f]{6}", token),
+            "selected registration token unavailable")
+    require(captured.get("decoded_record", {}).get("record", {}).get("token") == token,
+            "creator token differs from rooted association")
+    token_bytes = token.encode("ascii")
+    count = native_record_key(io, manifest, "observer3",
+                              (b"ELRONDDRWA@registry@count").hex(), captured,
+                              folder, "REGISTRY-COUNT")
+    entry = native_record_key(io, manifest, "observer3",
+                              (b"ELRONDDRWA@registry@entry@" + bytes(8)).hex(),
+                              captured, folder, "REGISTRY-ENTRY")
+    member = native_record_key(io, manifest, "observer3",
+                               (b"ELRONDDRWA@registry@member@" + token_bytes).hex(),
+                               captured, folder, "REGISTRY-MEMBER")
+    require(bytes.fromhex(count["value"]) == (1).to_bytes(8, "big") and
+            bytes.fromhex(entry["value"]) == token_bytes and
+            bytes.fromhex(member["value"]) == b"\x01",
+            "first native registry count or member differs")
+    esdt = native_record_key(io, manifest, "observer3", token_bytes.hex(),
+                             captured, folder, "ESDT-TOKEN", ESDT_SYSTEM_CONTRACT)
+    parser = io.op01_breg
+    fields = parser.proto(bytes.fromhex(esdt["value"]))
+    # esdt.proto ESDTDataV2: owner 1, type 4, minted 13, burnt 14.
+    require(len(fields.get(13, [])) == 1 and len(fields.get(14, [])) == 1 and
+            parser.one(fields, 4, 2) == b"FungibleESDT" and
+            parser.one(fields, 1, 2).hex() == captured["decoded_record"]["record"]["manager"] and
+            int.from_bytes(parser.one(fields, 13, 2), "big") == 0 and
+            int.from_bytes(parser.one(fields, 14, 2), "big") == 0,
+            "native creator record or zero circulating supply differs")
+    transaction = captured["receipt"]["transaction"]
+    results = transaction.get("smartContractResults")
+    require(type(results) is list and results, "native creator return SCR absent")
+    returned = []
+    for result in results:
+        if type(result) is not dict or result.get("prevTxHash") != captured["tx_hash"] or \
+                result.get("originalTxHash") != captured["tx_hash"] or \
+                result.get("sender") != ESDT_SYSTEM_CONTRACT or \
+                result.get("receiver") != captured["tx"]["sender"]:
+            continue
+        data = result.get("data")
+        if type(data) is str and data == "@6f6b@" + token_bytes.hex():
+            returned.append(result)
+    require(len(returned) == 1 and
+            type(returned[0].get("hash")) is str and HASH.fullmatch(returned[0]["hash"]),
+            "native creator-returned token differs")
+    return {"token": token, "count": count, "entry": entry, "member": member,
+            "esdt": esdt, "creator_return": returned[0], "zero_supply": True}
 
 
 def native_record(io, manifest, plan, row, earlier, captured, folder):
@@ -654,6 +716,47 @@ def native_record(io, manifest, plan, row, earlier, captured, folder):
     return primary
 
 
+def prepare_original(plan, manifest, io, row, earlier, folder):
+    """All selected first-signature readbacks; shared by execution and rehearsal."""
+    prestate = io.prestate(manifest, row)
+    put_new(folder / "PRESTATE.json", prestate)
+    if plan.get("binding_schema") == "op01-native-keys-v1":
+        selected_pre = {item["id"]: item for item in row["oracle"]
+                        if item.get("id") in ("pre-balance", "pre-nonce")}
+        require(set(selected_pre) == {"pre-balance", "pre-nonce"} and
+                selected_pre["pre-balance"].get("kind") == "integer-eq" and
+                selected_pre["pre-nonce"].get("kind") == "integer-eq" and
+                int(prestate["balance"]) == selected_pre["pre-balance"]["expected"] and
+                prestate["nonce"] == selected_pre["pre-nonce"]["expected"],
+                "selected C04 payer prestate differs before signature")
+    tx = unsigned(row, plan, earlier, prestate)
+    require(tx["nonce"] == prestate["nonce"],
+            "selected original nonce differs from final source prestate")
+    return prestate, tx
+
+
+def preflight_before_sign(plan, manifest, io, root):
+    """Read-only first-step boundary; never calls sign or the submission transport."""
+    root = Path(root)
+    root.mkdir(mode=0o700)
+    try:
+        require(not (io.assembly / "p7-op01-attempts/01A.json").exists(),
+                "previous OP01 original may have been submitted: 01A")
+        put_new(root / "GENESIS-READBACK.json", io.genesis_preflight(manifest, plan))
+        row = plan["steps"][0]
+        require(row["id"] == "01A", "first OP01 step differs")
+        folder = root / FOLDERS["01A"]
+        folder.mkdir(mode=0o700)
+        prestate, tx = prepare_original(plan, manifest, io, row, {}, folder)
+        put_new(root / "RESULT.json", {"status": "PRE-SIGNATURE-READY; NO SIGNING OR SUBMISSION",
+                                       "step": "01A", "prestate": prestate,
+                                       "unsigned_original": tx})
+    except Exception as exc:
+        put_new(root / "ABORT.json", {"status": "STOP; NO SIGNING OR SUBMISSION",
+                                     "error_type": type(exc).__name__, "error": str(exc)})
+        raise
+
+
 def execute(plan, manifest, io, root):
     """Execute once; injected IO permits offline in-process transport fixtures."""
     root = Path(root)
@@ -670,23 +773,10 @@ def execute(plan, manifest, io, root):
                 raise FileExistsError("previous OP01 original may have been submitted: " + ident)
             folder = root / FOLDERS[ident]
             folder.mkdir(mode=0o700)
-            prestate = io.prestate(manifest, row)
-            put_new(folder / "PRESTATE.json", prestate)
-            if plan.get("binding_schema") == "op01-native-keys-v1":
-                selected_pre = {item["id"]: item for item in row["oracle"]
-                                if item.get("id") in ("pre-balance", "pre-nonce")}
-                require(set(selected_pre) == {"pre-balance", "pre-nonce"} and
-                        selected_pre["pre-balance"].get("kind") == "integer-eq" and
-                        selected_pre["pre-nonce"].get("kind") == "integer-eq" and
-                        int(prestate["balance"]) == selected_pre["pre-balance"]["expected"] and
-                        prestate["nonce"] == selected_pre["pre-nonce"]["expected"],
-                        "selected C04 payer prestate differs before signature")
+            prestate, tx = prepare_original(plan, manifest, io, row, earlier, folder)
             breg_pre_heights = io.breg_prestate(manifest) if ident == "01D" else None
             if breg_pre_heights is not None:
                 put_new(folder / "BREG-PREHEIGHTS.json", breg_pre_heights)
-            tx = unsigned(row, plan, earlier, prestate)
-            require(tx["nonce"] == prestate["nonce"],
-                    "selected original nonce differs from final source prestate")
             signed, tx_hash = io.sign(row["signer_index"], tx)
             # Durable marker before the first network send. If any response is
             # ambiguous, even a different output directory cannot resend.
@@ -703,6 +793,11 @@ def execute(plan, manifest, io, root):
             captured["decoded_record"] = io.decode_record(row, captured)
             put_new(folder / "DECODED_RECORD.json", captured["decoded_record"])
             if ident == "01D":
+                if plan.get("binding_schema") == "op01-native-keys-v1":
+                    captured["registration_postflight"] = registration_postflight(
+                        io, manifest, plan, captured, folder)
+                    put_new(folder / "REGISTRATION-POSTFLIGHT.json",
+                            captured["registration_postflight"])
                 captured["breg"] = io.breg(manifest, plan, tx_hash, captured, folder)
                 put_new(folder / "BREG.json", captured["breg"])
             put_new(folder / "CAPTURE.json", captured)
@@ -857,12 +952,14 @@ def execution_authority(raw, manifest_sha, custody_raw, owner_raw, review_raw):
 
 
 def main(argv):
-    require(len(argv) == 10 and argv[1] == "execute",
-            "usage: p7-op01-runner.py execute ASSEMBLY MANIFEST_SHA F5_MATERIAL AUTHORITY_JSON CUSTODY OWNER REVIEW NEW_OUTPUT")
+    require((len(argv) == 10 and argv[1] == "execute") or
+            (len(argv) == 6 and argv[1] == "preflight-before-sign"),
+            "usage: p7-op01-runner.py execute ASSEMBLY MANIFEST_SHA F5_MATERIAL AUTHORITY_JSON CUSTODY OWNER REVIEW NEW_OUTPUT | preflight-before-sign ASSEMBLY MANIFEST_SHA F5_MATERIAL NEW_OUTPUT")
     assembly, manifest, plan = load_selected(argv[2], argv[3])
-    execution_authority(Path(argv[5]).read_bytes(), argv[3],
-                        Path(argv[6]).read_bytes(), Path(argv[7]).read_bytes(),
-                        Path(argv[8]).read_bytes())
+    if argv[1] == "execute":
+        execution_authority(Path(argv[5]).read_bytes(), argv[3],
+                            Path(argv[6]).read_bytes(), Path(argv[7]).read_bytes(),
+                            Path(argv[8]).read_bytes())
     material = Path(argv[4]).resolve(strict=True)
     require((material / "programme2-public-manifest.json").is_file() and
             sha((material / "programme2-public-manifest.json").read_bytes()) == plan["f5_public_manifest_sha256"] and
@@ -872,7 +969,11 @@ def main(argv):
     subprocess.run([str(assembly / "package/p7/op01-f5-seal-verify"),
                     "verify-programme2-seal", str(material)],
                    stdout=subprocess.DEVNULL, check=True, timeout=15)
-    execute(plan, manifest, NativeIO(assembly, material), argv[9])
+    io = NativeIO(assembly, material)
+    if argv[1] == "execute":
+        execute(plan, manifest, io, argv[9])
+    else:
+        preflight_before_sign(plan, manifest, io, argv[5])
 
 
 if __name__ == "__main__":

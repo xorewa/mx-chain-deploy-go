@@ -170,6 +170,130 @@ class FixtureIO:
 
 
 class FourStepFixtureTest(unittest.TestCase):
+    def test_preflight_reaches_unsigned_first_step_without_sign_or_send(self):
+        class ReadOnly(FixtureIO):
+            def __init__(self, assembly):
+                super().__init__()
+                self.assembly = assembly
+
+            def genesis_preflight(self, manifest, selected):
+                return {"verified": True}
+
+            def sign(self, index, tx):
+                raise AssertionError("preflight signed")
+
+            def request(self, path, payload=None, *, deadline=None, late_path=None):
+                if path == "/transaction/send":
+                    raise AssertionError("preflight submitted")
+                return super().request(path, payload, deadline=deadline, late_path=late_path)
+
+        selected = plan()
+        selected["binding_schema"] = "op01-native-keys-v1"
+        with tempfile.TemporaryDirectory() as temp:
+            io = ReadOnly(Path(temp))
+            out = Path(temp) / "preflight"
+            runner.preflight_before_sign(selected, {}, io, out)
+            result = json.loads((out / "RESULT.json").read_text())
+            self.assertEqual(result["status"], "PRE-SIGNATURE-READY; NO SIGNING OR SUBMISSION")
+            self.assertEqual(result["step"], "01A")
+            self.assertFalse(io.signed)
+            self.assertFalse(io.posted)
+            self.assertFalse((Path(temp) / "p7-op01-attempts").exists())
+
+    def test_preflight_refuses_prior_attempt_and_wrong_c04(self):
+        class ReadOnly(FixtureIO):
+            def __init__(self, assembly):
+                super().__init__()
+                self.assembly = assembly
+
+            def genesis_preflight(self, manifest, selected):
+                return {"verified": True}
+
+        selected = plan()
+        selected["binding_schema"] = "op01-native-keys-v1"
+        with tempfile.TemporaryDirectory() as temp:
+            io = ReadOnly(Path(temp))
+            selected["steps"][0]["oracle"][-2]["expected"] = 999
+            with self.assertRaisesRegex(ValueError, "selected C04 payer prestate differs"):
+                runner.preflight_before_sign(selected, {}, io, Path(temp) / "wrong")
+            self.assertTrue((Path(temp) / "wrong/ABORT.json").is_file())
+        with tempfile.TemporaryDirectory() as temp:
+            io = ReadOnly(Path(temp))
+            (Path(temp) / "p7-op01-attempts").mkdir()
+            (Path(temp) / "p7-op01-attempts/01A.json").write_text("ambiguous")
+            with self.assertRaisesRegex(ValueError, "previous OP01 original"):
+                runner.preflight_before_sign(plan(), {}, io, Path(temp) / "attempt")
+            self.assertFalse((Path(temp) / "attempt/RESULT.json").exists())
+
+    def test_invalid_01b_certificate_or_01c_proof_stops_before_next_signature(self):
+        class RefusedNative(FixtureIO):
+            def __init__(self, refused_step):
+                super().__init__()
+                self.refused_step = refused_step
+
+            def request(self, path, payload=None, *, deadline=None, late_path=None):
+                result = super().request(path, payload, deadline=deadline, late_path=late_path)
+                if path.startswith("/transaction/") and path.endswith("?withResults=true") and \
+                        len(self.posted) == self.refused_step:
+                    result["transaction"]["status"] = "fail"
+                return result
+
+        for step, completed in ((2, ["01A"]), (3, ["01A", "01B"])):
+            with self.subTest(refused_step=step), tempfile.TemporaryDirectory() as temp:
+                io = RefusedNative(step)
+                out = Path(temp) / "STEP-01"
+                with self.assertRaisesRegex(ValueError, "native result or original differs"):
+                    runner.execute(plan(), {}, io, out)
+                self.assertEqual(len(io.signed), step)
+                self.assertEqual(len(io.posted), step)
+                self.assertEqual(json.loads((out / "ABORT.json").read_text())["completed"],
+                                 completed)
+                self.assertFalse((out / runner.FOLDERS["01D"]).exists())
+
+    def test_wrong_01b_standing_or_01c_current_lineage_stops_next_signature(self):
+        class RefusedRecord(FixtureIO):
+            def __init__(self, refused_step):
+                super().__init__()
+                self.refused_step = refused_step
+
+            def decode_record(self, row, capture):
+                if row["id"] == self.refused_step:
+                    raise ValueError("native record current lineage or standing differs")
+                return super().decode_record(row, capture)
+
+        for step, count in (("01B", 2), ("01C", 3)):
+            with self.subTest(refused_step=step), tempfile.TemporaryDirectory() as temp:
+                io = RefusedRecord(step)
+                out = Path(temp) / "STEP-01"
+                with self.assertRaisesRegex(ValueError, "current lineage or standing differs"):
+                    runner.execute(plan(), {}, io, out)
+                self.assertEqual(len(io.signed), count)
+                self.assertFalse((out / runner.FOLDERS["01D"]).exists())
+                self.assertTrue((out / "ABORT.json").is_file())
+
+    def test_exact_01d_postflight_refusal_preserves_without_completion(self):
+        class ExactFixture(FixtureIO):
+            def genesis_preflight(self, manifest, selected):
+                return {"verified": True}
+
+        packet = plan()
+        packet["binding_schema"] = "op01-native-keys-v1"
+        io = ExactFixture()
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(runner, "native_record", side_effect=lambda io, manifest,
+                                  selected, row, earlier, captured, folder:
+                                  io.native_record(manifest, row, earlier, folder)), \
+                mock.patch.object(runner, "registration_postflight",
+                                  side_effect=ValueError("creator-returned token differs")):
+            out = Path(temp) / "STEP-01"
+            with self.assertRaisesRegex(ValueError, "creator-returned token differs"):
+                runner.execute(packet, {}, io, out)
+            self.assertEqual(len(io.signed), 4)
+            self.assertEqual(json.loads((out / "ABORT.json").read_text())["completed"],
+                             ["01A", "01B", "01C"])
+            self.assertTrue((out / runner.FOLDERS["01D"] / "DECODED_RECORD.json").is_file())
+            self.assertFalse((out / "RESULT.json").exists())
+
     def test_receipt_observer_budget_stops_and_preserves_ambiguous_send(self):
         class Pending(FixtureIO):
             def request(self, path, payload=None, *, deadline=None, late_path=None):
@@ -398,7 +522,7 @@ class FourStepFixtureTest(unittest.TestCase):
              '            block.get("hash") == header.get("hash") and block.get("nonce") == header.get("nonce"),',
              'True,', ForeignReceiptBlock),
             ("proof verification",
-             'io.verify_account_proof(manifest, verifier_role, canonical_root, SYSTEM_ACCOUNT, p["mainProof"])',
+             'io.verify_account_proof(manifest, verifier_role, canonical_root, address, p["mainProof"])',
              'True', UnverifiedRecord),
         )
         for label, target, replacement, fixture in mutants:

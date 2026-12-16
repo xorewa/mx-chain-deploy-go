@@ -8,12 +8,136 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import tomllib
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def mount_points():
+    """Exact mount targets; same-device bind mounts are missed by ismount()."""
+    def unescape(value):
+        return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), value)
+
+    targets = set()
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        fields = line.split(" - ", 1)[0].split()
+        if len(fields) < 5:
+            raise ValueError("incomplete runtime mount record")
+        targets.add(Path(unescape(fields[4])))
+    return targets
+
+
+def runtime_mount_roots(root, package, manifest, manifest_sha256):
+    """Exclude only the operator's verified writable role leaves from live review.
+
+    The owner203 stage checks the *entire* unmounted package before launch.
+    During the run, those exact leaves are bind-mounted over empty package
+    directories. Every other member and extra file remains visible and checked.
+    """
+    role_root = package / "node_working_dirs"
+    roles = manifest["roles"]
+    if (len(roles) != 12 or {role["id"] for role in roles} !=
+            {f"validator{i}" for i in range(8)} | {f"observer{i}" for i in range(4)}):
+        raise ValueError("twelve role IDs required")
+    leaves = set()
+    for role in roles:
+        argv = role["argv"]
+        if argv.count("-working-directory") != 1:
+            raise ValueError("role working directory differs")
+        working = Path(argv[argv.index("-working-directory") + 1])
+        if working != role_root / role["id"]:
+            raise ValueError("role working directory differs")
+        names = role["writer_leaves"]
+        if (not isinstance(names, list) or len(set(names)) != len(names) or
+                any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", name) for name in names)):
+            raise ValueError("role writer leaves differ")
+        leaves.add(working / "db/local-testnet")
+        leaves.update(working / name for name in names)
+    mounted = mount_points()
+    active = leaves & mounted
+    if not active:
+        return set()
+    if active != leaves:
+        raise ValueError("partial role runtime mounts")
+    work = Path(os.environ.get("HOME", ""))
+    command = work / "COMMAND.json"
+    if not work.is_absolute() or not command.is_file() or command.is_symlink():
+        raise ValueError("runtime work selection absent")
+    selected = json.loads(command.read_text())
+    if (selected.get("mode") not in ("session", "diagnose") or
+            selected.get("manifest") != {"path": str(root / "manifest.json"),
+                                         "sha256": manifest_sha256}):
+        raise ValueError("runtime command belongs to another manifest")
+    stage = root / "owner203-seal-only.json"
+    completion = root / "owner203-completion.json"
+    if (not stage.is_file() or stage.is_symlink() or
+            not completion.is_file() or completion.is_symlink()):
+        raise ValueError("full pre-mount package seal absent")
+    static = json.loads(stage.read_text())
+    completed = json.loads(completion.read_text())
+    if (static.get("manifest_sha256") != manifest_sha256 or
+            completed.get("manifest_sha256") != manifest_sha256 or
+            static.get("native_sha256") != manifest["native_package_identity"]["sha256"] or
+            completed.get("native_sha256") != manifest["native_package_identity"]["sha256"] or
+            static.get("clock") != manifest["clock"] or
+            completed.get("clock") != manifest["clock"] or
+            static.get("status") != "SEALED-ONLY-UNADMITTED" or
+            completed.get("status") != "WINDOW-VALIDATED-NOT-EXECUTION-AUTHORIZED" or
+            completed.get("sealed_unix") != static.get("sealed_unix") or
+            type(completed.get("checked_unix")) not in (int, float) or
+            not manifest["clock"]["operator_window"][0] <= completed["checked_unix"] <=
+            manifest["clock"]["operator_window"][1]):
+        raise ValueError("full pre-mount package seal differs")
+    for target in leaves:
+        source = work / "view-node_working_dirs" / target.relative_to(role_root)
+        if (not source.is_dir() or source.is_symlink() or not target.is_dir() or
+                target.is_symlink() or
+                (source.stat().st_dev, source.stat().st_ino) !=
+                (target.stat().st_dev, target.stat().st_ino)):
+            raise ValueError("runtime role mount source differs")
+    return {path.relative_to(package) for path in leaves}
+
+
+def sealed_files(package, members, hidden, runtime_socket):
+    if any(any(name == str(path) or name.startswith(str(path) + "/")
+               for path in hidden) for name in members):
+        raise ValueError("sealed member hidden by runtime mount")
+    files = []
+    def refuse(error):
+        raise error
+    for parent, dirs, names in os.walk(package, followlinks=False, onerror=refuse):
+        base = Path(parent)
+        for name in list(dirs):
+            path = base / name
+            if path.is_symlink():
+                raise ValueError("package contains symbolic links")
+            if path.relative_to(package) in hidden:
+                dirs.remove(name)
+        for name in names:
+            path = base / name
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                raise ValueError("package contains symbolic links")
+            if stat.S_ISSOCK(mode) and path == runtime_socket:
+                continue
+            if not stat.S_ISREG(mode):
+                raise ValueError("non-regular package member")
+            files.append(path)
+    files.sort(key=lambda path: os.fsencode("./" + str(path.relative_to(package))))
+    if {str(path.relative_to(package)) for path in files} != set(members):
+        raise ValueError("member inventory differs")
+    return files
+
+
+def verify_member_hashes(files, members, package):
+    for path in files:
+        name = str(path.relative_to(package))
+        if members[name] != {"sha256": digest(path.read_bytes()), "bytes": path.stat().st_size}:
+            raise ValueError("member differs: " + name)
 
 
 def review(assembly, expected_node=None):
@@ -23,16 +147,9 @@ def review(assembly, expected_node=None):
     manifest = json.loads(manifest_file.read_text())
     sources = json.loads((root / "sources.json").read_text())
     members = manifest["members"]
-    files = sorted((p for p in package.rglob("*") if p.is_file()),
-                   key=lambda p: os.fsencode("./" + str(p.relative_to(package))))
-    if any(p.is_symlink() for p in package.rglob("*")):
-        raise ValueError("package contains symbolic links")
-    if {str(p.relative_to(package)) for p in files} != set(members):
-        raise ValueError("member inventory differs")
-    for path in files:
-        name = str(path.relative_to(package))
-        if members[name] != {"sha256": digest(path.read_bytes()), "bytes": path.stat().st_size}:
-            raise ValueError("member differs: " + name)
+    hidden = runtime_mount_roots(root, package, manifest, digest(manifest_file.read_bytes()))
+    files = sealed_files(package, members, hidden, Path(manifest["tmux_socket"]))
+    verify_member_hashes(files, members, package)
     native = digest(b"".join(members[str(p.relative_to(package))]["sha256"].encode()
                              + b"  " + os.fsencode("./" + str(p.relative_to(package))) + b"\0"
                              for p in files))

@@ -1,6 +1,6 @@
 {
   "branch": "drwa/sp2/sp2-81c",
-  "commit": "a616204c932049fbd3f981aec288aac3f669259c",
+  "commit": "354cbc5e87094111a4991e6b85bf057f57980960",
   "repository": "https://github.com/xorewa/mx-chain-go",
-  "status": "published Round 52 Node source; exact canonical module lock"
+  "status": "signed single-commit Round 53 Node push candidate; push pending"
 }

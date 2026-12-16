@@ -84,6 +84,14 @@ class Records(unittest.TestCase):
              "record_context": self.common_context, "native_record": decision}
         self.assertEqual(r.decode_01b(c)["record"]["authority_version"], self.version_id.hex())
         self.assertEqual(wrapper("01b", c)["record"]["authority_version"], self.version_id.hex())
+        stale = copy.deepcopy(c)
+        stale["native_record"]["block"]["timestampMs"] = 1001
+        with self.assertRaisesRegex(ValueError, "expiry differs"):
+            r.decode_01b(stale)
+        withdrawn = copy.deepcopy(c)
+        withdrawn["native_record"]["related"]["standing"]["value"] = (1).to_bytes(8, "big").hex()
+        with self.assertRaisesRegex(ValueError, "standing differs"):
+            r.decode_01b(withdrawn)
         c["native_record"]["related"]["head"]["value"] = r.frame(
             self.scope, bytes([9]) * 32).hex()
         with self.assertRaisesRegex(ValueError, "VERSION identity|pointer differs"):
@@ -105,6 +113,10 @@ class Records(unittest.TestCase):
              "native_record": record}
         self.assertEqual(r.decode_01c(c)["record"]["intent_id"], ident.hex())
         self.assertEqual(wrapper("01c", c)["record"]["intent_id"], ident.hex())
+        foreign = copy.deepcopy(c)
+        foreign["record_context"]["programme_hex"] = (b"foreign programme").hex()
+        with self.assertRaisesRegex(ValueError, "issuer differs"):
+            r.decode_01c(foreign)
         c["native_record"]["value"] = r.frame(body, b"CANCELLED", b"").hex()
         with self.assertRaisesRegex(ValueError, "status"):
             r.decode_01c(c)
