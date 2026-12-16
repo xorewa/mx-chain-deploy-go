@@ -159,6 +159,64 @@ Round = 440
         commit=subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()
         self.assertEqual(m.identities({'node':(repo,commit)})['node']['commit'],commit)
 
+    def test_selected_profile_requires_sealed_complete_inputs(self):
+        from test_native_vm_artifacts import fixture_artifacts
+        fixture_artifacts(self.root/'fixture-modules',self.pkg/'native-vm')
+        self.config_fixture()
+        (self.cfg/'initial-programme.bin').write_bytes(b'selected parser fixture')
+        (self.cfg/'nodesSetup.json').write_text('{"startTime":1500000000}')
+        for rel in ('node/node','node/termui','seednode/seednode','proxy/proxy','filegen/filegen'):
+            path=self.pkg/rel; path.parent.mkdir(exist_ok=True); path.write_bytes(b'test fixture')
+        src=self.root/'sources.json'
+        src.write_text(json.dumps({x:{'commit':'a'*40,'tree':'b'*40} for x in ('node','deploy','proxy','material')}))
+        selected=json.loads((self.cfg/'drwa-synthetic-inputs.json').read_text())
+        selected['initial_programme_id']='parser-fixture-programme'
+        selected['profile_source']={
+            'scope':'synthetic selected parser fixture',
+            'max_ever_regulated_tokens':17,
+            'registry_proof_bytes':2048,
+            'genesis_plane':{'state':'NORMAL','transition_id':0},
+            'release_scope':'synthetic selected parser fixture release',
+        }
+        path=self.cfg/'drwa-synthetic-inputs.json'
+        def write(data):
+            path.write_text(data)
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        pin=write(json.dumps(selected,sort_keys=True))
+        result=run('make-profile.py',self.pkg,src,pin)
+        self.assertEqual(result.returncode,0,result.stderr)
+        profile=json.loads((self.cfg/'profile.json').read_text())
+        release=json.loads((self.cfg/'release.json').read_text())
+        self.assertEqual(profile['max_ever_regulated_tokens'],17)
+        self.assertEqual(profile['registry_proof_bytes'],2048)
+        self.assertIn(pin,profile['initial_programme_origin'])
+        self.assertEqual(release['scope'],'synthetic selected parser fixture release')
+        before=tuple((self.cfg/name).read_bytes() for name in ('profile.json','release.json'))
+        self.assertNotEqual(run('make-profile.py',self.pkg,src,'0'*64).returncode,0)
+        self.assertEqual(before,tuple((self.cfg/name).read_bytes() for name in ('profile.json','release.json')))
+        self.assertNotEqual(run('make-profile.py',self.pkg,src).returncode,0)
+        missing=dict(selected); missing['profile_source']=dict(selected['profile_source'])
+        del missing['profile_source']['registry_proof_bytes']
+        self.assertNotEqual(run('make-profile.py',self.pkg,src,write(json.dumps(missing,sort_keys=True))).returncode,0)
+        duplicate=json.dumps(selected,sort_keys=True)[:-1]+',"initial_programme_id":"shadow"}'
+        self.assertNotEqual(run('make-profile.py',self.pkg,src,write(duplicate)).returncode,0)
+        alias=dict(selected); alias['PROFILE_SOURCE']=alias['profile_source']
+        self.assertNotEqual(run('make-profile.py',self.pkg,src,write(json.dumps(alias,sort_keys=True))).returncode,0)
+        alias=dict(selected); alias['profile-source']=alias['profile_source']
+        self.assertNotEqual(run('make-profile.py',self.pkg,src,write(json.dumps(alias,sort_keys=True))).returncode,0)
+
+    def test_selected_prepare_requires_exact_input_pin_before_assembly(self):
+        source=self.root/'selected.json'; source.write_text('{"initial_programme_id":"fixture"}')
+        env=dict(os.environ,DRWA_SELECTED_PROFILE_INPUT=str(source),DRWA_SELECTED_PROFILE_SHA256='0'*64)
+        args=['bash',str(HERE/'prepare.sh'),*['/nonexistent']*6]
+        result=subprocess.run(args,capture_output=True,text=True,env=env)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('differs from its pin',result.stderr)
+        env.pop('DRWA_SELECTED_PROFILE_SHA256')
+        result=subprocess.run(args,capture_output=True,text=True,env=env)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('requires a regular input and SHA-256 pin',result.stderr)
+
     def test_profile_reproducible_from_same_generated_inputs_and_seal(self):
         from test_native_vm_artifacts import fixture_artifacts
         inventory=fixture_artifacts(self.root/'fixture-modules',self.pkg/'native-vm')

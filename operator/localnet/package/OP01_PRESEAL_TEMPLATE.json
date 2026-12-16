@@ -1,0 +1,94 @@
+{
+  "admitted_public": {
+    "admission_roster_index": 0,
+    "f5_manifest_sha256": "9524eda9abf03fd67d5013d223d8332140a8bfd4c483e95dcf76428de3acb5d1",
+    "f5_seal_sha256": "cea4bf4c38c39d501714d478fbaf87c3a524ee643e2fd7edac1d8df1d6e6cbe2",
+    "f5_selection_sha256": "9320500a59c9f9a83f7ef62f5ac529cdeb410616ccd6713a9442677389ae38dd",
+    "g6_sha256": "b94947e31e64bc753360eac3ba7cd63fe991a229f7b232331bed5df6606ca908",
+    "independent_roster_index": 9,
+    "issuer_account": 1,
+    "member_indices_each_roster": [
+      0,
+      2,
+      4
+    ],
+    "profile_sha256": "cb7056bf4d5a61248cd548176f478c659ff31dec825d1a2a076c38c1bfc9b69c",
+    "scope_owner_account": 0
+  },
+  "breg": {
+    "bounds_status": "SYNTHETIC R1 ENGINEERING PROPOSAL; X65 REVIEW PENDING",
+    "domain_hex": "ROUND48-DEPLOYMENT-IDENTITY",
+    "genesis_meta_hash": "ROUND48-EXACT-FRESH-GENESIS",
+    "genesis_shard_hash": "ROUND48-EXACT-FRESH-GENESIS",
+    "issuer_execution_shard": 1,
+    "max_replay_blocks": 128,
+    "max_requests": 1024,
+    "max_scanned_blocks": 128,
+    "max_total_bytes": 33554432,
+    "max_wall_seconds": 240,
+    "poll_attempts": 120,
+    "poll_interval_seconds": 1
+  },
+  "genesis_install": {
+    "genesis_metachain_observer": "observer3",
+    "key_hex": "454c524f4e44445257414073636f70656441646d697373696f6e40696e697469616c400a2012eff44d4da30629b00b85d8cc5f3617412ba3cdfd520402dd25d8ed4e4005750a1c73796e7468657469632d7370322d30332d70726f6772616d6d652d32",
+    "owner_hex": "12eff44d4da30629b00b85d8cc5f3617412ba3cdfd520402dd25d8ed4e400575",
+    "programme_hex": "73796e7468657469632d7370322d30332d70726f6772616d6d652d32",
+    "readback": "raw-finalized-genesis-header-and-local-patricia-proof",
+    "value_sha256": "b94947e31e64bc753360eac3ba7cd63fe991a229f7b232331bed5df6606ca908"
+  },
+  "originals": [
+    {
+      "arguments": [
+        "admitted-programme",
+        "admitted-G6",
+        "admission-possession-proof",
+        "independent-possession-proof"
+      ],
+      "call": "DRWAEnrolProgrammeAuthorities",
+      "id": "01A",
+      "signer_index": 0
+    },
+    {
+      "arguments": [
+        "admitted-scope-owner",
+        "admitted-programme",
+        "01A-rooted-admission-version",
+        "admitted-G6-commitment",
+        "selected-valid-until",
+        "admission-certificate"
+      ],
+      "call": "DRWAAdmitIssuer",
+      "id": "01B",
+      "signer_index": 1
+    },
+    {
+      "arguments": [
+        "selected-intent-body",
+        "three-purpose-proof-frame"
+      ],
+      "call": "DRWARegisterBootstrapIntent",
+      "id": "01C",
+      "signer_index": 1
+    },
+    {
+      "arguments": [
+        "01C-rooted-OPEN-intent-id",
+        "selected-creator-body",
+        "three-certificate-frame"
+      ],
+      "call": "DRWARegisterToken",
+      "id": "01D",
+      "signer_index": 1
+    }
+  ],
+  "schema": "p7-op01-preseal-template-v1",
+  "scope": "SYNTHETIC-LOOPBACK-ONLY",
+  "status": "INPUT-TEMPLATE; NO EXECUTION AUTHORITY",
+  "unbound_inputs": [
+    "pushed Round48 exact node tuple",
+    "X70 exact C04 packet",
+    "OP01 package-bound proof and creator input packet",
+    "fresh owner signing custody and execution authority"
+  ]
+}

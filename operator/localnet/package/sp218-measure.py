@@ -40,8 +40,8 @@ SCHEMA = MARK + "-sp218-runtime-v1"
 SEGMENT = "guardian-delayed-activation"
 PINS = ("candidate", "reference")
 # Exact joined sources; any change must be re-reviewed before reuse.
-PREPARE_SHA256 = "26936b9741c95da7bb036c68f330694d43273af75cf32a48f24b68b2bc862705"
-SEAL_SHA256 = "3c21382c49ad7e13e57f15632f60b484a0fad1a57180ad0809c8db30d6d9777b"
+PREPARE_SHA256 = "e1e6655146d3196376de8e3197c0c439b9e4872a2b6a05ad7f686689a5f28f7b"
+SEAL_SHA256 = "245d10388942227fe2f01f9105250a53a52f52368b1440d5d7797a362eb9d62a"
 PREPARE_CUT = 'PYTHONDONTWRITEBYTECODE=1 python3 "$here/seal-package.py" "$a" "$a/pinned/node-source" "$mode"\n'
 SEAL_CUT = "# Package-relative frozen operator, outside package to avoid recursive identity.\n"
 RELEASE = "/opt/original-generation-release"
@@ -129,7 +129,7 @@ def prepare_candidate(dest, node, proxy, proxy_commit, material, material_commit
     prefix = source_prefix(HERE / "prepare.sh", PREPARE_SHA256, PREPARE_CUT)
     seal_prefix = source_prefix(HERE / "seal-package.py", SEAL_SHA256, SEAL_CUT)
     require(not dest.exists(), "fresh measurement assembly required")
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("DRWA_SP2_13_", "DRWA_LIFECYCLE"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("DRWA_SP2_13_", "DRWA_LIFECYCLE", "DRWA_P7_", "DRWA_UQ08_", "DRWA_SELECTED_PROFILE"))}
     env.update(DRWA_ORDINARY_TRANSACTIONS="1", DRWA_SP218_SEGMENT=selected["name"], DRWA_LIFECYCLE_PROOF="0",
                DRWA_PARENT_NETNS=os.readlink("/proc/self/ns/net"))
     # assemble.sh semantics: a private network namespace for preparation.

@@ -21,6 +21,7 @@ cp "$here/lifecycle-proof.py" "$assembly/lifecycle-proof.py"
 realpath "$(command -v node)" > "$assembly/runner-node.txt"
 (
  cd "$assembly"
- sha256sum lifecycle-proof.py runner-node.txt runner-source/pnpm-lock.yaml runner-source/scripts/drwa-localnet-admin-ack-only.mjs
+ sha256sum lifecycle-proof.py runner-node.txt runner-source/pnpm-lock.yaml \
+  runner-source/scripts/drwa-localnet-admin-ack-only.mjs runner-source/scripts/drwa-localnet-lifecycle.mjs
  find runner-source/packages/multiversx-execution-driver/dist -type f -print0 | sort -z | xargs -0 sha256sum
 ) > "$assembly/lifecycle-runtime.sha256"

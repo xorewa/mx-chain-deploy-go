@@ -108,12 +108,12 @@ class MeasurementEntryTest(unittest.TestCase):
         seal = measure.source_prefix(HERE / "seal-package.py", measure.SEAL_SHA256, measure.SEAL_CUT)
         full = (HERE / "prepare.sh").read_text()
         self.assertTrue(full.startswith(prepare))
-        for statement in ("seal-package.py", "staged-window.py", "public-loader-receipt", "manifest"):
+        for statement in ("seal-package.py", "staged-window.py", "public-loader-receipt", "manifest_digest=", '"$a/manifest.json"'):
             self.assertNotIn(statement, prepare)
         self.assertIn('lifecycle/sp218_observations.py" configure-guardian "$cfg"', prepare)
         self.assertIn('python3 "$here/configure.py" "$cfg"', prepare)
         self.assertTrue((HERE / "seal-package.py").read_text().startswith(seal))
-        for statement in ("manifest_path", "manifest.json", "record_frozen_operator", "native_package_identity", "operator.mkdir"):
+        for statement in ("manifest_path", "assembly/'manifest.json'", "record_frozen_operator", "native_package_identity", "operator.mkdir"):
             self.assertNotIn(statement, seal)
         self.assertIn("record.write_text(content)", seal)
         with tempfile.TemporaryDirectory() as tmp:

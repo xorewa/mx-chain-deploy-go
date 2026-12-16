@@ -1,0 +1,12 @@
+{
+  "schema": "p7-op01-reviewed-procedures-v1",
+  "members": {
+    "op01-record-common.py": "2b793f4fcf36df03166d9fea633897b349e12a74383fe400ddf45470eacb4913",
+    "op01-01a-record.py": "0e1385ddbba7e525ae89a5c2558fc563b8737339835c4555cf3b1841a400a35b",
+    "op01-01b-record.py": "7c3431d6b52bad5705e26e98e853a7c36134c8ab75dfb0943c007507d116455b",
+    "op01-01c-record.py": "03b13f8c0406ae94fc8a399e0c19dd99b305b543d734bd584d1677eb8738061a",
+    "op01-01d-record.py": "ae79dec1f6805713cfe89ca9d176cf730b8cb6114bf09a328cf01abc380a5980",
+    "op01-breg.py": "6c23d24b043c71d82a2e90f64c56c2585a19cf21868f54bd88bdec4ff40c8f0e",
+    "op01-key-bindings.py": "5ffd32397021ba30e92c715970693d9d6d15771d0579c66c5d7127995723478c"
+  }
+}

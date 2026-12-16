@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from pathlib import Path
-import hashlib,json,shutil,sys,os,tomllib
+import hashlib,importlib.util,json,shutil,sys,os,tomllib
 from native_vm_artifacts import release_identity
 from node_build_selection import QUALIFICATION, bound_selection, executable_selection
 from package_layout import package_tmux_socket,NATIVE_TMUX_SESSIONS
@@ -82,6 +82,49 @@ def digest(p): return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def member(p): return {'Path':str(p),'SHA256':digest(p),'Bytes':p.stat().st_size}
 def jd(v):return json.dumps(v,ensure_ascii=True)
 profile=json.loads((cfg/'profile.json').read_text())
+if (pkg/'p7/op01-runner.py').is_file():
+ expected_base='446cfa4327cbe10ff6591b39563da4e76cd8d9e09d9a4af3773cd5fe6fd95489'
+ expected_g6='b94947e31e64bc753360eac3ba7cd63fe991a229f7b232331bed5df6606ca908'
+ expected_profile='cb7056bf4d5a61248cd548176f478c659ff31dec825d1a2a076c38c1bfc9b69c'
+ expected_public='9524eda9abf03fd67d5013d223d8332140a8bfd4c483e95dcf76428de3acb5d1'
+ expected_selection='9320500a59c9f9a83f7ef62f5ac529cdeb410616ccd6713a9442677389ae38dd'
+ expected_template='757b6287bee24bd9ec8bb47bf0f157c3e1d10953de854009a8f44c8a35bc8f5d'
+ expected_inventory='eff0469b0e7cfcd69f2612801de59c81e5653c2b79e6af7d9910126ce0ca9b39'
+ if (not (pkg/'p7/op01-base-profile.json').is_file() or
+     digest(pkg/'p7/op01-base-profile.json')!=expected_base or
+     not (pkg/'p7/op01-genesis-appointment.bin').is_file() or
+     not (pkg/'p7/op01-select-f5.py').is_file() or
+     not (pkg/'p7/op01-compose.py').is_file() or
+     not (pkg/'p7/op01-exact-tuple.py').is_file() or
+     not (pkg/'p7/op01-preseal-template.json').is_file() or
+     digest(pkg/'p7/op01-preseal-template.json')!=expected_template or
+     not (pkg/'p7/op01-procedure-inventory.json').is_file() or
+     digest(pkg/'p7/op01-procedure-inventory.json')!=expected_inventory or
+     not (pkg/'p7/op01-f5-main.go').is_file() or
+     not (pkg/'p7/op01-f5-public-manifest.json').is_file() or
+     digest(pkg/'p7/op01-f5-public-manifest.json')!=expected_public or
+     not (pkg/'p7/op01-f5-r1-selection.json').is_file() or
+     digest(pkg/'p7/op01-f5-r1-selection.json')!=expected_selection or
+     (pkg/'synthetic-authority-private.json').exists() or
+     digest(pkg/'p7/op01-genesis-appointment.bin')!=expected_g6 or
+     digest(cfg/'initial-programme.bin')!=expected_g6 or
+     digest(cfg/'drwa-synthetic-inputs.json')!=expected_profile or
+     profile.get('initial_programme_g6_sha256')!=expected_g6 or
+     profile.get('initial_programme_limits')!=json.loads((cfg/'drwa-synthetic-inputs.json').read_text()).get('initial_programme_limits')):
+  raise ValueError('OP01 sealed genesis/profile selection differs')
+ checker=importlib.util.spec_from_file_location('op01_procedure_check',Path(__file__).with_name('op01-check-procedures.py'))
+ checked=importlib.util.module_from_spec(checker); checker.loader.exec_module(checked); checked.check(pkg)
+ if (pkg/'p7/op01-four-step.json').is_file():
+  selected=json.loads((pkg/'p7/op01-four-step.json').read_bytes())
+  if (not (pkg/'p7/op01-node-tuple.json').is_file() or
+      not (pkg/'p7/op01-proof-inputs.json').is_file() or
+      not (pkg/'p7/op01-c04.json').is_file() or
+      digest(pkg/'p7/op01-node-tuple.json')!=selected.get('node_tuple_sha256') or
+      digest(pkg/'p7/op01-proof-inputs.json')!=selected.get('proof_inputs_sha256') or
+      digest(pkg/'p7/op01-c04.json')!=selected.get('x70_c04_sha256')):
+   raise ValueError('OP01 selected tuple/proof/C04 members differ')
+  if selected.get('preseal_template_sha256')!=expected_template:
+   raise ValueError('OP01 selected immutable input template differs')
 limits=profile['initial_programme_limits']
 identity={'Path':str(cfg/'deployment-identity.bin'),'SHA256':digest(cfg/'deployment-identity.bin'),'MaxBytes':2097152,'MaxChainIDBytes':13,'MaxHeaderBytes':1048576}
 db={'MaxBatchSize':1,'BatchDelaySeconds':1,'MaxOpenFiles':1}
@@ -145,6 +188,29 @@ if (assembly/'ordinary-runtime.sha256').is_file():
  if mode != 'ordinary' or 'lifecycle_runtime_sha256' in manifest:
   raise ValueError('ordinary runner cannot be combined with qualification or lifecycle proof')
  manifest['ordinary_runtime_sha256']=digest(assembly/'ordinary-runtime.sha256')
+if (assembly/'p7-runtime.sha256').is_file():
+ if mode != 'ordinary' or 'lifecycle_runtime_sha256' in manifest or 'ordinary_runtime_sha256' in manifest:
+  raise ValueError('P7 runner requires its own ordinary-mode assembly')
+ if 'p7/native-runner.py' not in members or 'p7/p7-static-review.py' not in members:
+  raise ValueError('P7 runner package members missing')
+ manifest['p7_runtime_sha256']=digest(assembly/'p7-runtime.sha256')
+uq08=os.environ.get('DRWA_UQ08_PREPARATION','0')
+if uq08 not in ('0','1'):
+ raise ValueError('unknown UQ-08 preparation selector')
+if uq08=='1':
+ if mode != 'ordinary' or 'lifecycle_runtime_sha256' not in manifest or 'ordinary_runtime_sha256' in manifest or sp2_13:
+  raise ValueError('UQ-08 preactivation runtime selection differs')
+ part=os.environ.get('DRWA_UQ08_OP05_PART','')
+ if part not in SP2_13_OP05_PARTS:
+  raise ValueError('UQ-08 OP-05 part selection differs')
+ if (cfg/'drwa-ceb-inputs.json').exists():
+  raise ValueError('UQ-08 preactivation package has unselected CEB')
+ for name in ('role_restart.py','uq08_restart_procedure.py','uq08_entry.py'):
+  if not (assembly/'uq08'/name).is_file():
+   raise ValueError('UQ-08 role fault interface missing: '+name)
+ manifest['sp2_13_bounds']=dict(SP2_13_BOUNDS)
+ manifest['sp2_13_op05_roles']=[list(role) for role in SP2_13_OP05_PARTS[part]]
+ manifest['uq08_interface']={'scope':'preactivation','ceb':'missing-authenticated-input','op05_part':part}
 if sp2_13=='op10':
  from launch_startup_view import OP10_OBSERVATIONS
  receipt_dir=assembly/'op10-receipt'

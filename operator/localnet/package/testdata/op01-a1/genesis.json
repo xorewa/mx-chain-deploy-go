@@ -1,0 +1,102 @@
+[
+  {
+    "address": "erd1a6r5vlwl5mkxtq5f38hnvpcynld7s6us5v5jn458mrpk75y4k8ysn3s6ky",
+    "supply": "2500000000000000000000000",
+    "balance": "2497500000000000000000000",
+    "stakingvalue": "2500000000000000000000",
+    "delegation": {
+      "address": "",
+      "value": "0"
+    }
+  },
+  {
+    "address": "erd1t4pj744ae962xj0jc2hq67543zhlx20uzxe2vhxs3qtqdphrjp4q2v3atw",
+    "supply": "2500000000000000000000000",
+    "balance": "2497500000000000000000000",
+    "stakingvalue": "2500000000000000000000",
+    "delegation": {
+      "address": "",
+      "value": "0"
+    }
+  },
+  {
+    "address": "erd1664ceqj9s0cj74js28l8nyzzhs6295flwd6chl0shw90q9386paslsczdd",
+    "supply": "2500000000000000000000000",
+    "balance": "2497500000000000000000000",
+    "stakingvalue": "2500000000000000000000",
+    "delegation": {
+      "address": "",
+      "value": "0"
+    }
+  },
+  {
+    "address": "erd1kwd344uvcvw6qktm4rtl9jlhmq9ftfs9u7yxwy99wztt47lq9l6s6h5t04",
+    "supply": "2500000000000000000000000",
+    "balance": "2497500000000000000000000",
+    "stakingvalue": "2500000000000000000000",
+    "delegation": {
+      "address": "",
+      "value": "0"
+    }
+  },
+  {
+    "address": "erd1dq8t5eyn7q67fgkt88y07rdcgndurmmahxwa5dq7n730qm4c9fdqdk70yq",
+    "supply": "2500000000000000000000000",
+    "balance": "2497500000000000000000000",
+    "stakingvalue": "2500000000000000000000",
+    "delegation": {
+      "address": "",
+      "value": "0"
+    }
+  },
+  {
+    "address": "erd1n8d6ws7uyyxw69dnrg8rlhmu00st7g7n6c5qmhvhuwajf6jqepvqm4xpc5",
+    "supply": "2500000000000000000000000",
+    "balance": "2497500000000000000000000",
+    "stakingvalue": "2500000000000000000000",
+    "delegation": {
+      "address": "",
+      "value": "0"
+    }
+  },
+  {
+    "address": "erd1x9psxzj2j3l9pw6rcjcn9gw32lm6emd8mljqpcxeezej8q9wpkwslh5dyx",
+    "supply": "2500000000000000000000000",
+    "balance": "2497500000000000000000000",
+    "stakingvalue": "2500000000000000000000",
+    "delegation": {
+      "address": "",
+      "value": "0"
+    }
+  },
+  {
+    "address": "erd1286t8ylg98rw2jl5qe6p8axxqux3u08elguze76hkhx2w46lldzsfl36l6",
+    "supply": "2500000000000000000000000",
+    "balance": "2497500000000000000000000",
+    "stakingvalue": "2500000000000000000000",
+    "delegation": {
+      "address": "",
+      "value": "0"
+    }
+  },
+  {
+    "address": "erd1zthlgn2d5vrznvqtshvvchekzaqjhg7dl4fqgqkayhvw6njqq46strkq9h",
+    "balance": "630000000000000000",
+    "delegation": {
+      "address": "",
+      "value": "0"
+    },
+    "stakingvalue": "0",
+    "supply": "630000000000000000"
+  },
+  {
+    "address": "erd14mxsq2u4ant9qefny87jfn8uvw836lcwx6qmyafdf7ly4pawufesx5g574",
+    "balance": "7140000000000000000",
+    "delegation": {
+      "address": "",
+      "value": "0"
+    },
+    "stakingvalue": "0",
+    "supply": "7140000000000000000"
+  }
+]

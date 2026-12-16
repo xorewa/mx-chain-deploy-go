@@ -1,0 +1,879 @@
+#!/usr/bin/env python3
+"""One attempt at the four dependent OP01 native calls on a sealed loopback chain.
+
+The package selects all static bytes, prices, routes and oracles. Later arguments
+may reference only captured, oracle-checked results from earlier steps. No key
+leaves the F5 material directory. Importing this module performs no I/O.
+"""
+import base64
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import tomllib
+import urllib.error
+import urllib.request
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+STEPS = (("01A", "DRWAEnrolProgrammeAuthorities", 0, 4),
+         ("01B", "DRWAAdmitIssuer", 1, 6),
+         ("01C", "DRWARegisterBootstrapIntent", 1, 2),
+         ("01D", "DRWARegisterToken", 1, 3))
+FOLDERS = {"01A": "01A-enrolment", "01B": "01B-issuer-admission",
+           "01C": "01C-bootstrap-intent", "01D": "01D-registration-B_reg"}
+PUB = ("12eff44d4da30629b00b85d8cc5f3617412ba3cdfd520402dd25d8ed4e400575",
+       "aecd002b95ecd650653321fd24ccfc638f1d7f0e3681b2752d4fbe4a87aee273")
+ADDR = ("erd1zthlgn2d5vrznvqtshvvchekzaqjhg7dl4fqgqkayhvw6njqq46strkq9h",
+        "erd14mxsq2u4ant9qefny87jfn8uvw836lcwx6qmyafdf7ly4pawufesx5g574")
+SYSTEM_ACCOUNT = "erd1lllllllllllllllllllllllllllllllllllllllllllllllllllsckry7t"
+ESDT_SYSTEM_CONTRACT = "erd1qqqqqqqqqqqqqqqpqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqzllls8a5w6u"
+HASH = re.compile(r"[0-9a-f]{64}\Z")
+HEX = re.compile(r"(?:[0-9a-f]{2})+\Z")
+DEC = re.compile(r"(?:0|[1-9][0-9]*)\Z")
+ROUTE = re.compile(r"/(?:address/erd1[0-9a-z]{58}/(?:key/[0-9a-f]+|balance|nonce)\?onFinalBlock=true|proof/root-hash/[0-9a-f]{64}/address/erd1[0-9a-z]{58}(?:/key/[0-9a-f]+)?|block/by-hash/[0-9a-f]{64}\?withTxs=true|transaction/[0-9a-f]{64}\?withResults=true)\Z")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def put_new(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x") as handle:
+        json.dump(value, handle, sort_keys=True, indent=2)
+        handle.write("\n")
+
+
+def pointer(value, path):
+    require(type(path) is str and path.startswith("/") and "~" not in path,
+            "unselected capture pointer")
+    for name in path[1:].split("/"):
+        if type(value) is list:
+            require(name.isdecimal() and int(name) < len(value), "capture index absent")
+            value = value[int(name)]
+        else:
+            require(type(value) is dict and name in value, "capture field absent: " + path)
+            value = value[name]
+    return value
+
+
+def resolve(value, earlier):
+    if type(value) is dict:
+        require(set(value) == {"from_step", "pointer"} and value["from_step"] in earlier,
+                "future or unverified dependency")
+        return pointer(earlier[value["from_step"]], value["pointer"])
+    return value
+
+
+def bindings():
+    source = HERE / "procedures/op01-key-bindings.py"
+    if not source.is_file():
+        source = HERE / "op01-key-bindings.py"
+    require(source.is_file(), "sealed OP01 native key derivation absent")
+    spec = importlib.util.spec_from_file_location("op01_key_bindings", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_oracle(capture, assertions, step_id):
+    require(type(assertions) is list and assertions, "per-step oracle absent")
+    seen = set()
+    for item in assertions:
+        require(type(item) is dict and item.get("id") not in seen and
+                item.get("id") in ("native-result", "finality", "header-root",
+                                   "payer-balance", "fee", "refund", "native-record",
+                                   "receipt", "account-proof", "pre-balance", "pre-nonce",
+                                   "fee-accumulator", "native-decoded", "b-reg", "selected-meta"),
+                "oracle identifier absent or duplicated")
+        seen.add(item["id"])
+        fixed_paths = {"native-result": "/receipt/transaction/status",
+                       "finality": "/finality/canonical",
+                       "payer-balance": "/readbacks/payer/data/balance",
+                       "pre-balance": "/prestate/balance",
+                       "pre-nonce": "/prestate/nonce",
+                       "fee": "/receipt/transaction/fee",
+                       "refund": "/receipt/transaction/refund",
+                       "fee-accumulator": "/readbacks/accumulator/data/fee_delta",
+                       "native-record": "/native_record/value",
+                       "account-proof": "/readbacks/account-proof/data/proof"}
+        if item["id"] in fixed_paths:
+            require(item.get("left") == fixed_paths[item["id"]],
+                    "oracle source path differs: " + item["id"])
+        if item["id"] == "finality":
+            require(item.get("kind") == "eq" and item.get("expected") is True,
+                    "canonical finality oracle weakened")
+        if item["id"] == "header-root":
+            require(item.get("kind") == "same" and item.get("left") == "/root_hash" and
+                    item.get("right") == "/header/stateRootHash", "header root oracle weakened")
+        if item["id"] == "receipt":
+            require(item.get("kind") == "same" and item.get("left") == "/tx_hash" and
+                    item.get("right") == "/receipt/transaction/hash", "receipt hash oracle weakened")
+        if item["id"] == "native-decoded":
+            require(item.get("kind") == "eq" and
+                    item.get("left") == "/decoded_record/verified" and
+                    item.get("expected") is True, "native decoder oracle weakened")
+        if item["id"] == "b-reg":
+            require(item.get("kind") == "eq" and item.get("left") == "/breg/first_leg" and
+                    item.get("expected") == "REGISTRATION_APPLIED", "first LEG oracle weakened")
+        if item["id"] == "selected-meta":
+            require(item.get("kind") == "present" and
+                    item.get("left") == "/breg/selected_context", "selected-meta oracle weakened")
+        left = pointer(capture, item["left"])
+        kind = item.get("kind")
+        if kind == "eq":
+            require(left == item["expected"], "oracle failed: " + item["id"])
+        elif kind == "same":
+            require(left == pointer(capture, item["right"]), "oracle failed: " + item["id"])
+        elif kind == "integer-eq":
+            require(type(left) in (int, str) and DEC.fullmatch(str(left)) and
+                    type(item.get("expected")) is int and int(left) == item["expected"],
+                    "numeric oracle failed: " + item["id"])
+        elif kind == "present":
+            require(left is not None and left != "" and left != [] and left != {},
+                    "oracle field absent: " + item["id"])
+        else:
+            raise ValueError("unrecognised oracle predicate")
+    require({"native-result", "finality", "header-root", "payer-balance",
+             "fee", "refund", "native-record", "receipt", "account-proof",
+             "pre-balance", "pre-nonce", "fee-accumulator", "native-decoded"} <= seen,
+            "mandatory native/accounting oracle absent")
+    if step_id == "01D":
+        require({"b-reg", "selected-meta"} <= seen,
+                "first LEG B_reg and selected-meta oracle absent")
+    return True
+
+
+def validate_plan(plan):
+    require(type(plan) is dict and plan.get("schema") == "p7-op01-four-step-v1" and
+            plan.get("scope") == "SYNTHETIC-LOOPBACK-ONLY" and
+            plan.get("f5_public_manifest_sha256") ==
+            "9524eda9abf03fd67d5013d223d8332140a8bfd4c483e95dcf76428de3acb5d1" and
+            plan.get("f5_seal_receipt_sha256") ==
+            "cea4bf4c38c39d501714d478fbaf87c3a524ee643e2fd7edac1d8df1d6e6cbe2",
+            "OP01 exact package or F5 identity differs")
+    rows = plan.get("steps")
+    require(type(rows) is list and len(rows) == 4, "four ordered originals required")
+    exact = plan.get("binding_schema") == "op01-native-keys-v1"
+    if exact:
+        bound = bindings()
+        require(plan.get("programme_hex") == bound.PROGRAMME.hex() and
+                plan.get("preseal_template_sha256") ==
+                "757b6287bee24bd9ec8bb47bf0f157c3e1d10953de854009a8f44c8a35bc8f5d" and
+                all(type(plan.get(name)) is str and HASH.fullmatch(plan[name])
+                    for name in ("node_tuple_sha256", "proof_inputs_sha256")),
+                "admitted OP01 programme differs")
+        require(plan.get("genesis_install") == {
+                    "key_hex": bound.genesis_key().hex(),
+                    "value_sha256": "b94947e31e64bc753360eac3ba7cd63fe991a229f7b232331bed5df6606ca908",
+                    "owner_hex": bound.OWNER.hex(),
+                    "programme_hex": bound.PROGRAMME.hex(),
+                    "genesis_metachain_observer": "observer3",
+                    "readback": "raw-finalized-genesis-header-and-local-patricia-proof"},
+                "fresh-genesis G6 system key selection differs")
+    for row, (ident, call, signer, count) in zip(rows, STEPS):
+        require(type(row) is dict and row.get("id") == ident and row.get("call") == call and
+                row.get("signer_index") == signer and row.get("sender") == ADDR[signer] and
+                row.get("receiver") == plan.get("system_contract_address") and
+                type(row.get("arguments")) is list and len(row["arguments"]) == count and
+                type(row.get("gas_price")) is int and row["gas_price"] > 0 and
+                type(row.get("gas_limit")) is int and row["gas_limit"] > 0 and
+                type(row.get("nonce")) in (int, dict) and
+                type(row.get("value")) is str and DEC.fullmatch(row["value"]) and
+                ((ident == "01D") == (int(row["value"]) > 0)),
+                "selected original shape, actor or economics differs: " + ident)
+        require(type(row.get("readbacks")) is list and row["readbacks"] and
+                type(row.get("oracle")) is list and row["oracle"],
+                "per-step readback/oracle absent: " + ident)
+        require(type(row.get("native_record_key")) in (str, dict) and
+                row.get("native_record_observer") == "observer3",
+                "metachain system record selection absent")
+        require(row.get("record_decoder") == f"p7/procedures/op01-{ident.lower()}-record.py",
+                "source-bound native record decoder absent")
+        require(type(row.get("record_context")) is dict and row["record_context"] and
+                type(row.get("related_record_keys")) is dict,
+                "native record context or related keys absent")
+        if exact:
+            require(row["native_record_key"] == bound.descriptor(ident, "primary") and
+                    row["nonce"] == {"selected": "final-prestate-nonce"} and
+                    row["record_context"] == bound.expected_context(ident, plan) and
+                    row["related_record_keys"] == {
+                        label: bound.descriptor(ident, label)
+                        for label in bound.LABELS[ident] if label != "primary"},
+                    "OP01 selected native key/context binding differs: " + ident)
+        require(row.get("payer_observer") in {f"observer{i}" for i in range(3)},
+                "selected payer source-shard observer absent")
+        require({"native", "payer", "account-proof"} <=
+                {entry.get("id") for entry in row["readbacks"] if type(entry) is dict},
+                "committed native, payer or account proof readback absent")
+        require(type(row.get("poll_attempts")) is int and 1 <= row["poll_attempts"] <= 3600 and
+                type(row.get("poll_interval_seconds")) is int and 1 <= row["poll_interval_seconds"] <= 3600,
+                "receipt observation bound unavailable")
+    require(plan.get("system_contract_address") == ESDT_SYSTEM_CONTRACT and
+            type(plan.get("chain_id")) is str and plan["chain_id"] == "local-testnet" and
+            type(plan.get("version")) is int and plan["version"] == 1 and
+            type(plan.get("genesis_appointment_sha256")) is str and
+            HASH.fullmatch(plan["genesis_appointment_sha256"]) and
+            type(plan.get("x70_c04_sha256")) is str and HASH.fullmatch(plan["x70_c04_sha256"]) and
+            type(plan.get("node_commit")) is str and re.fullmatch(r"[0-9a-f]{40}", plan["node_commit"]) and
+            type(plan.get("factory_costs")) is dict and
+            plan["factory_costs"] == {"ProgrammeEnrolmentGas": 255404800,
+                                      "IssuerAdmissionGas": 185000000,
+                                      "IntentGas": 351000000} and
+            type(plan.get("target_token")) is str and
+            re.fullmatch(r"[A-Z0-9]+-[0-9a-f]{6}", plan["target_token"]) and
+            plan.get("breg_procedure") == "p7/procedures/op01-breg.py",
+            "selected genesis, custody, C04 or native route unavailable")
+    selection = plan.get("breg_selection")
+    require(type(selection) is dict and type(selection.get("shard")) is int and
+            0 <= selection["shard"] <= 2 and
+            all(type(selection.get(k)) is str and HASH.fullmatch(selection[k])
+                for k in ("genesis_shard_hash", "genesis_meta_hash")) and
+            type(selection.get("domain_hex")) is str and HEX.fullmatch(selection["domain_hex"]) and
+            type(selection.get("poll_attempts")) is int and
+            1 <= selection["poll_attempts"] <= 3600 and
+            type(selection.get("poll_interval_seconds")) is int and
+            1 <= selection["poll_interval_seconds"] <= 3600,
+            "B_reg authenticated genesis or bounded collection selection absent")
+    if exact:
+        require(selection["shard"] == 1 and len(bytes.fromhex(selection["domain_hex"])) == 32 and
+                selection["poll_attempts"] == 120 and selection["poll_interval_seconds"] == 1 and
+                selection.get("max_scanned_blocks") == 128 and
+                selection.get("max_replay_blocks") == 128 and
+                selection.get("max_requests") == 1024 and
+                selection.get("max_total_bytes") == 33554432 and
+                selection.get("max_wall_seconds") == 240,
+                "OP01 selected B_reg shard/domain/bounds differ")
+
+
+def check_c04(plan, numerical):
+    require(type(numerical) is dict and numerical.get("schema") == "p7-op01-c04-v1" and
+            type(numerical.get("steps")) is list and
+            [item.get("id") for item in numerical["steps"]] == [x[0] for x in STEPS],
+            "X70 four-step numerical packet differs")
+    economics = {"pre-balance", "pre-nonce", "payer-balance", "fee",
+                 "refund", "fee-accumulator"}
+    for selected, measured in zip(plan["steps"], numerical["steps"]):
+        from_plan = [item for item in selected["oracle"] if item.get("id") in economics]
+        require(measured.get("oracle") == from_plan and
+                {item["id"] for item in from_plan} == economics,
+                "selected OP01 economics differ from X70's exact numerical packet")
+
+
+def unsigned(row, plan, earlier, prestate=None):
+    args = [resolve(x, earlier) for x in row["arguments"]]
+    require(all(type(x) is str and HEX.fullmatch(x) for x in args),
+            "selected native argument bytes unavailable")
+    nonce = (prestate["nonce"] if row["nonce"] == {"selected": "final-prestate-nonce"}
+             and type(prestate) is dict and type(prestate.get("nonce")) is int
+             else resolve(row["nonce"], earlier))
+    require(type(nonce) is int and nonce >= 0, "authenticated payer nonce unavailable")
+    data = base64.b64encode((row["call"] + "@" + "@".join(args)).encode("ascii")).decode("ascii")
+    return {"nonce": nonce, "value": row["value"], "receiver": row["receiver"],
+            "sender": row["sender"], "gasPrice": row["gas_price"],
+            "gasLimit": row["gas_limit"], "data": data,
+            "chainID": plan["chain_id"], "version": plan["version"]}
+
+
+class NativeIO:
+    def __init__(self, assembly, material):
+        self.assembly = Path(assembly)
+        self.material = Path(material).resolve(strict=True)
+        self._load("native-runner.py", "p7_native")
+        self._load("campaign-runner.py", "p7_campaign")
+        self._load("procedures/op01-breg.py", "op01_breg")
+
+    def _load(self, filename, name):
+        path = self.assembly / "package/p7" / filename
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        setattr(self, name, module)
+
+    def sign(self, index, tx):
+        package = self.assembly / "package"
+        sdk = self.assembly / "runner-source/packages/multiversx-execution-driver"
+        preimage = subprocess.run(["node", str(sdk / "p7-op01-signing-bytes.mjs")],
+                                 input=json.dumps(tx), text=True, capture_output=True,
+                                 cwd=sdk, timeout=10, check=True).stdout.strip()
+        require(HEX.fullmatch(preimage), "native SDK signing bytes unavailable")
+        signer = package / "p7/op01-f5-signer"
+        signed = subprocess.run([str(signer), str(index), PUB[index]], input=preimage,
+                                text=True, capture_output=True, cwd=self.material,
+                                timeout=10, check=True).stdout.strip()
+        require(re.fullmatch(r"[0-9a-f]{128}", signed), "F5 detached signature unavailable")
+        result = {**tx, "signature": signed}
+        digest = subprocess.run(["node", str(sdk / "p7-hash-original.mjs")],
+                                input=json.dumps(result), text=True, capture_output=True,
+                                cwd=sdk, timeout=10, check=True).stdout.strip()
+        require(HASH.fullmatch(digest), "SDK original hash unavailable")
+        return result, digest
+
+    def request(self, path, payload=None, *, deadline=None, late_path=None):
+        return self.p7_native.request(path, payload, deadline=deadline, late_path=late_path)
+
+    def observe(self, manifest, role, path):
+        return self.p7_campaign.observer_request(manifest, role, path)
+
+    def prestate(self, manifest, row):
+        role, address = row["payer_observer"], row["sender"]
+        balance = self.observe(manifest, role, f"/address/{address}/balance?onFinalBlock=true")
+        nonce = self.observe(manifest, role, f"/address/{address}/nonce?onFinalBlock=true")
+        require(balance.get("blockInfo") == nonce.get("blockInfo") and
+                type(balance.get("balance")) is str and DEC.fullmatch(balance["balance"]) and
+                type(nonce.get("nonce")) is int and nonce["nonce"] >= 0,
+                "payer source prestate is not one final coordinate")
+        return {"balance": balance["balance"], "nonce": nonce["nonce"],
+                "block_info": balance["blockInfo"], "observer": role}
+
+    def breg(self, manifest, plan, tx_hash, capture, folder):
+        path = self.assembly / "package" / plan["breg_procedure"]
+        require(path.is_file(), "sealed B_reg collector absent")
+        try:
+            raw = subprocess.run([sys.executable, "-B", str(path),
+                                  str(folder.resolve() / "BREG-PROGRESS.json")],
+                                 input=json.dumps({"original_hash": tx_hash,
+                                                   "target_token": plan["target_token"],
+                                                   "capture": capture, "manifest": manifest,
+                                                   "plan": plan}),
+                                 text=True, capture_output=True, cwd=self.assembly / "package",
+                                 timeout=plan["breg_selection"]["max_wall_seconds"] + 5,
+                                 check=True).stdout
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            put_new(folder / "BREG-STOP.json", {"status": "AMBIGUOUS READ-ONLY OBSERVATION; NO RESEND",
+                                                  "type": type(exc).__name__,
+                                                  "returncode": getattr(exc, "returncode", None)})
+            raise
+        observed = json.loads(raw)
+        self.p7_campaign.verify_op01_breg(plan, manifest, tx_hash, observed)
+        return observed
+
+    def breg_prestate(self, manifest):
+        heights = {}
+        for shard in range(3):
+            role = "observer" + str(shard)
+            value = self.observe(manifest, role, "/network/status")
+            height = value.get("status", {}).get("erd_highest_final_nonce")
+            require(type(height) is int and height >= 0,
+                    "B_reg pre-send final height absent")
+            heights[role] = height
+        return heights
+
+    def genesis_preflight(self, manifest, plan):
+        """Prove the admitted G6 bytes at the selected fresh genesis root."""
+        parser = self.op01_breg
+        genesis = plan["breg_selection"]["genesis_meta_hash"]
+        raw_response = parser.path(manifest, "observer3",
+                                   "/internal/raw/metablock/by-hash/" + genesis)
+        raw = parser.b64(raw_response.get("block"))
+        require(parser.h(raw) == genesis, "fresh metachain genesis header hash differs")
+        fields = parser.proto(raw)
+        # The original fresh metachain genesis is a V1 MetaBlock. V3's field
+        # 13 is EpochStart, so it cannot be interpreted as a V1 root.
+        require(parser.one(fields, 1, 0, 0) == 0 and
+                len(fields.get(13, [])) == 1 and fields[13][0][0] == 2 and
+                len(fields[13][0][1]) == 32,
+                "fresh metachain genesis root absent or version differs")
+        root = fields[13][0][1].hex()
+        public = parser.path(manifest, "observer3",
+                             "/block/by-nonce/0?withTxs=true&withLogs=true")["block"]
+        require(public.get("hash") == genesis and public.get("nonce") == 0 and
+                public.get("stateRootHash") == root and public.get("status") == "on-chain",
+                "fresh metachain genesis public/root link differs")
+        shard_hash = plan["breg_selection"]["genesis_shard_hash"]
+        shard_raw = parser.b64(parser.path(
+            manifest, "observer1", "/internal/raw/shardblock/by-hash/" + shard_hash
+        ).get("block"))
+        require(parser.h(shard_raw) == shard_hash,
+                "fresh execution-shard genesis header hash differs")
+        shard_fields = parser.proto(shard_raw)
+        shard_root = parser.one(shard_fields, 15, 2)
+        require(parser.one(shard_fields, 1, 0, 0) == 0 and len(shard_root) == 32,
+                "fresh execution-shard genesis root absent or version differs")
+        shard_public = parser.path(manifest, "observer1",
+                                   "/block/by-nonce/0?withTxs=true&withLogs=true")["block"]
+        require(shard_public.get("hash") == shard_hash and shard_public.get("nonce") == 0 and
+                shard_public.get("stateRootHash") == shard_root.hex() and
+                shard_public.get("status") == "on-chain",
+                "fresh execution-shard genesis public/root link differs")
+        key = plan["genesis_install"]["key_hex"]
+        proof = parser.proof(manifest, 3, root, key, parser.path)
+        expected = (self.assembly / "package/p7/op01-genesis-appointment.bin").read_bytes()
+        require(sha(expected) == plan["genesis_install"]["value_sha256"] and
+                proof.get("value") == expected.hex(),
+                "admitted G6 appointment absent from fresh native genesis")
+        plane_key = (b"ELRONDDRWA@plane@state").hex()
+        plane_proof = parser.proof(manifest, 3, root, plane_key, parser.path)
+        plane = bytes.fromhex(plane_proof.get("value", ""))
+        require(len(plane) == 46 and plane[:14] == b"NORMAL" + bytes(8) and
+                plane[14:] != bytes(32),
+                "fresh native genesis NORMAL plane absent")
+        return {"genesis_meta_hash": genesis, "root_hash": root,
+                "genesis_shard_hash": shard_hash, "shard_root_hash": shard_root.hex(),
+                "system_key_hex": key, "value_sha256": sha(expected),
+                "proof": proof, "normal_plane_key_hex": plane_key,
+                "normal_plane_value_hex": plane.hex(), "normal_plane_proof": plane_proof,
+                "public_block": public,
+                "shard_public_block": shard_public}
+
+    def decode_record(self, row, capture):
+        path = self.assembly / "package" / row["record_decoder"]
+        require(path.is_file(), "sealed native record decoder absent")
+        raw = subprocess.run([sys.executable, "-B", str(path)],
+                             input=json.dumps(capture), text=True, capture_output=True,
+                             cwd=self.assembly / "package", timeout=30, check=True).stdout
+        decoded = json.loads(raw)
+        require(type(decoded) is dict and decoded.get("verified") is True and
+                type(decoded.get("record")) is dict and decoded["record"],
+                "native record decoder did not verify current lineage")
+        return decoded
+
+    def verify_account_proof(self, manifest, role, root, address, proof):
+        require(role in {f"observer{i}" for i in range(4)} and HASH.fullmatch(root) and
+                type(proof) is list and proof, "selected account proof differs")
+        rows = [item for item in manifest["roles"] if item["id"] == role]
+        require(len(rows) == 1, "selected proof observer differs")
+        argv = rows[0]["argv"]
+        endpoint = argv[argv.index("-rest-api-interface") + 1]
+        require(re.fullmatch(r"127\.0\.0\.1:1000[0-3]", endpoint),
+                "proof verifier is not selected loopback")
+        url = "http://" + endpoint + "/proof/verify"
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        payload = json.dumps({"roothash": root, "address": address, "proof": proof}).encode()
+        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+        with opener.open(req, timeout=5) as response:
+            require(response.url == url, "proof verifier redirected")
+            body = json.load(response)
+        require(body.get("code") == "successful" and not body.get("error"),
+                "native proof verifier refused")
+        return body.get("data", {}).get("ok") is True
+
+
+def capture_step(io, manifest, row, tx, tx_hash, prestate, folder):
+    config = io.request("/network/config")["config"]
+    put_new(folder / "NETWORK_CONFIG.json", config)
+    require(config.get("erd_chain_id") == "local-testnet", "gateway chain differs")
+    try:
+        sent = io.request("/transaction/send", json.dumps(tx, separators=(",", ":")).encode())
+    except Exception as exc:
+        put_new(folder / "SEND_ERROR.json", {"type": type(exc).__name__,
+                                              "error": str(exc), "status": "AMBIGUOUS; NO RESEND"})
+        raise
+    put_new(folder / "SEND.json", sent)
+    require(sent.get("txHash") == tx_hash, "POST response differs; no resend")
+    receipt = None
+    deadline = time.monotonic() + row["poll_attempts"] * 5 + \
+        max(0, row["poll_attempts"] - 1) * row["poll_interval_seconds"]
+    for attempt in range(row["poll_attempts"]):
+        require(time.monotonic() < deadline, "OP01 receipt observation wall limit exceeded")
+        status = io.request("/transaction/" + tx_hash + "/process-status", deadline=deadline,
+                            late_path=folder / f"LATE-PROCESS-STATUS-{attempt:04d}.json")
+        if time.monotonic() >= deadline:
+            put_new(folder / f"LATE-PROCESS-STATUS-{attempt:04d}.json",
+                    {"status": "AMBIGUOUS; NO RESEND", "response": status})
+            raise ValueError("OP01 receipt observation wall limit exceeded")
+        put_new(folder / f"PROCESS_STATUS-{attempt:04d}.json", status)
+        if status.get("status") in ("success", "fail", "invalid"):
+            require(time.monotonic() < deadline, "OP01 receipt observation wall limit exceeded")
+            receipt = io.request("/transaction/" + tx_hash + "?withResults=true", deadline=deadline,
+                                 late_path=folder / "LATE-RECEIPT.json")
+            if time.monotonic() >= deadline:
+                put_new(folder / "LATE-RECEIPT.json",
+                        {"status": "AMBIGUOUS; NO RESEND", "response": receipt})
+                raise ValueError("OP01 receipt observation wall limit exceeded")
+            put_new(folder / "RECEIPT.json", receipt)
+            break
+        if attempt + 1 < row["poll_attempts"]:
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, "OP01 receipt observation wall limit exceeded")
+            time.sleep(min(row["poll_interval_seconds"], remaining))
+    require(type(receipt) is dict and type(receipt.get("transaction")) is dict,
+            "native receipt unavailable; no resend")
+    result = receipt["transaction"]
+    require(result.get("hash") == tx_hash and result.get("status") == "success" and
+            all(str(result.get(k)) == str(v) for k, v in tx.items() if k != "signature"),
+            "native result or original differs")
+    block_hash, block_nonce = result.get("blockHash"), result.get("blockNonce")
+    require(type(block_hash) is str and HASH.fullmatch(block_hash) and
+            type(block_nonce) is int and block_nonce >= 0, "committed block coordinates absent")
+    # Native node status exposes the highest finalized nonce; the observer
+    # block-by-nonce read binds that finalized coordinate to hash and root.
+    observer = row["observer"]
+    require(observer in {"observer0", "observer1", "observer2", "observer3"},
+            "selected observer unavailable")
+    status = io.observe(manifest, observer, "/network/status")
+    final_nonce = status.get("status", {}).get("erd_highest_final_nonce")
+    require(type(final_nonce) is int and final_nonce >= block_nonce,
+            "block is not finalized by selected observer")
+    witnessed = io.observe(manifest, observer,
+                           f"/block/by-nonce/{block_nonce}?withTxs=true&withLogs=true")["block"]
+    put_new(folder / "HEADER.json", witnessed)
+    require(witnessed.get("hash") == block_hash and witnessed.get("nonce") == block_nonce and
+            witnessed.get("status") == "on-chain" and
+            type(witnessed.get("stateRootHash")) is str and HASH.fullmatch(witnessed["stateRootHash"]),
+            "finalized canonical header/root differs")
+    reads = {}
+    payer_root = None
+    for entry in row["readbacks"]:
+        require(type(entry) is dict and set(entry) == {"id", "route", "source"} and
+                re.fullmatch(r"[a-z][a-z0-9-]*", entry["id"]) and entry["id"] not in reads,
+                "readback route identity differs")
+        source = entry["source"]
+        require(source == "gateway" or source in {f"observer{i}" for i in range(4)},
+                "readback source is not selected loopback")
+        route = (entry["route"].replace("{tx_hash}", tx_hash)
+                 .replace("{block_hash}", block_hash)
+                 .replace("{root_hash}", witnessed["stateRootHash"])
+                 .replace("{payer_root_hash}", payer_root or "UNAVAILABLE"))
+        require(ROUTE.fullmatch(route), "native readback is not pinned loopback route")
+        data = io.request(route) if source == "gateway" else io.observe(manifest, source, route)
+        reads[entry["id"]] = {"route": route, "source": source, "data": data}
+        put_new(folder / ("READBACK-" + entry["id"] + ".json"), reads[entry["id"]])
+        if entry["id"] == "payer":
+            payer = reads["payer"]["data"]
+            payer_root = payer.get("blockInfo", {}).get("rootHash")
+            require(type(payer_root) is str and HASH.fullmatch(payer_root) and
+                    type(payer.get("balance")) is str and DEC.fullmatch(payer["balance"]),
+                    "payer final balance/root unavailable")
+        if entry["id"] == "account-proof":
+            require(payer_root is not None and
+                    route == f"/proof/root-hash/{payer_root}/address/{tx['sender']}" and
+                    source == reads["payer"]["source"] and
+                    type(reads["account-proof"]["data"].get("proof")) is list and
+                    reads["account-proof"]["data"]["proof"] and
+                    io.verify_account_proof(manifest, source, payer_root, tx["sender"],
+                                            reads["account-proof"]["data"]["proof"]),
+                    "payer account proof is not bound to final root")
+    return {"tx": tx, "tx_hash": tx_hash, "send": sent, "receipt": receipt,
+            "prestate": prestate,
+            "header": witnessed, "root_hash": witnessed["stateRootHash"],
+            "finality": {"observer": observer, "highest_final_nonce": final_nonce,
+                         "committed_nonce": block_nonce, "canonical": True},
+            "readbacks": reads}
+
+
+def native_record_key(io, manifest, role, key, captured, folder, label):
+    """One committed key read, verified against both account and data-trie roots."""
+    require(type(key) is str and HEX.fullmatch(key), "native protected key unavailable")
+    path = f"/address/{SYSTEM_ACCOUNT}/key/{key}?onFinalBlock=true"
+    before = io.observe(manifest, role, path)
+    put_new(folder / (label + "-FINAL-READ.json"), before)
+    info = before.get("blockInfo", {})
+    nonce, block_hash, root = info.get("nonce"), info.get("hash"), info.get("rootHash")
+    require(type(nonce) is int and nonce > 0 and type(block_hash) is str and
+            HASH.fullmatch(block_hash) and type(root) is str and HASH.fullmatch(root) and
+            type(before.get("value")) is str and HEX.fullmatch(before["value"]),
+            "native final account coordinate/value unavailable")
+    status = io.observe(manifest, role, "/network/status")
+    put_new(folder / (label + "-STATUS.json"), status)
+    require(type(status.get("status", {}).get("erd_highest_final_nonce")) is int and
+            status["status"]["erd_highest_final_nonce"] >= nonce,
+            "native system record is not finalized")
+    block = io.observe(manifest, role, f"/block/by-nonce/{nonce}?withTxs=true&withLogs=true")["block"]
+    put_new(folder / (label + "-BLOCK.json"), block)
+    require(block.get("hash") == block_hash and block.get("nonce") == nonce and
+            block.get("status") == "on-chain", "native final account block differs")
+    committed = captured["receipt"]["transaction"]
+    header = captured["header"]
+    require(block_hash == committed.get("blockHash") == header.get("hash") and
+            nonce == committed.get("blockNonce") == header.get("nonce") and
+            block.get("hash") == header.get("hash") and block.get("nonce") == header.get("nonce"),
+            "native record block is not receipt committed block")
+    canonical_root = header.get("stateRootHash")
+    require(type(canonical_root) is str and HASH.fullmatch(canonical_root) and
+            block.get("stateRootHash") == canonical_root and root == canonical_root,
+            "native final account/proof root differs from receipt committed header root")
+    proof = io.observe(manifest, role,
+                       f"/proof/root-hash/{canonical_root}/address/{SYSTEM_ACCOUNT}/key/{key}")
+    put_new(folder / (label + "-PROOF.json"), proof)
+    repeated = io.observe(manifest, role, path)
+    put_new(folder / (label + "-FINAL-REPEAT.json"), repeated)
+    p = proof.get("proofs", {})
+    verifier_role = "observer0" if role == "observer3" else "observer3"
+    require(type(before.get("value")) is str and
+         re.fullmatch(r"(?:[0-9a-f]{2})*", before["value"]),
+         "native proof value malformed")
+    require(block.get("stateRootHash") == root and proof.get("value") == before["value"] and
+            type(proof.get("dataTrieRootHash")) is str and HASH.fullmatch(proof["dataTrieRootHash"]) and
+            type(p.get("mainProof")) is list and p["mainProof"] and
+            type(p.get("dataTrieProof")) is list and p["dataTrieProof"] and
+            io.verify_account_proof(manifest, verifier_role, canonical_root, SYSTEM_ACCOUNT, p["mainProof"]) and
+            io.verify_account_proof(manifest, verifier_role, proof["dataTrieRootHash"], key, p["dataTrieProof"]) and
+            repeated == before,
+            "native system record proof or repeated final read differs")
+    parser = io.op01_breg
+    main_leaf = bytes.fromhex(p["mainProof"][-1])
+    data_leaf = bytes.fromhex(p["dataTrieProof"][-1])
+    require(len(main_leaf) > 1 and main_leaf[-1] == 1 and
+            len(data_leaf) > 1 and data_leaf[-1] == 1 and
+            parser.one(parser.proto(parser.one(parser.proto(main_leaf[:-1]), 2, 2)),
+                       4, 2) == bytes.fromhex(proof["dataTrieRootHash"]) and
+            parser.one(parser.proto(data_leaf[:-1]), 2, 2) == bytes.fromhex(before["value"]),
+            "native proof leaf value or account data root differs")
+    return {"value": before["value"], "block_info": info, "block": block,
+            "proof": proof, "key": key, "observer": role,
+            "proof_verified": True}
+
+
+def native_record(io, manifest, plan, row, earlier, captured, folder):
+    role = row["native_record_observer"]
+    exact = plan.get("binding_schema") == "op01-native-keys-v1"
+    bound = bindings() if exact else None
+    key = (bound.derive(row["id"], "primary", row["native_record_key"],
+                        plan, earlier, captured) if exact else
+           resolve(row["native_record_key"], earlier))
+    primary = native_record_key(io, manifest, role, key, captured, folder, "NATIVE")
+    related = {}
+    labels = bound.LABELS[row["id"]][1:] if exact else row["related_record_keys"]
+    for label in labels:
+        chosen = row["related_record_keys"][label]
+        require(type(label) is str and re.fullmatch(r"[a-z][a-z0-9-]*", label) and
+                label not in related, "related record label differs")
+        derived = (bound.derive(row["id"], label, chosen, plan, earlier,
+                                captured, primary, related) if exact else
+                   resolve(chosen, earlier))
+        related[label] = native_record_key(io, manifest, role,
+                                           derived, captured, folder,
+                                           "RELATED-" + label)
+        require(related[label]["block_info"] == primary["block_info"],
+                "related record is not at the same final root")
+    primary["related"] = related
+    return primary
+
+
+def execute(plan, manifest, io, root):
+    """Execute once; injected IO permits offline in-process transport fixtures."""
+    root = Path(root)
+    root.mkdir(mode=0o700)
+    attempts = Path(getattr(io, "assembly", root.parent)) / "p7-op01-attempts"
+    attempts.mkdir(mode=0o700, exist_ok=True)
+    earlier = {}
+    try:
+        if plan.get("binding_schema") == "op01-native-keys-v1":
+            put_new(root / "GENESIS-READBACK.json", io.genesis_preflight(manifest, plan))
+        for row in plan["steps"]:
+            ident = row["id"]
+            if (attempts / (ident + ".json")).exists():
+                raise FileExistsError("previous OP01 original may have been submitted: " + ident)
+            folder = root / FOLDERS[ident]
+            folder.mkdir(mode=0o700)
+            prestate = io.prestate(manifest, row)
+            put_new(folder / "PRESTATE.json", prestate)
+            if plan.get("binding_schema") == "op01-native-keys-v1":
+                selected_pre = {item["id"]: item for item in row["oracle"]
+                                if item.get("id") in ("pre-balance", "pre-nonce")}
+                require(set(selected_pre) == {"pre-balance", "pre-nonce"} and
+                        selected_pre["pre-balance"].get("kind") == "integer-eq" and
+                        selected_pre["pre-nonce"].get("kind") == "integer-eq" and
+                        int(prestate["balance"]) == selected_pre["pre-balance"]["expected"] and
+                        prestate["nonce"] == selected_pre["pre-nonce"]["expected"],
+                        "selected C04 payer prestate differs before signature")
+            breg_pre_heights = io.breg_prestate(manifest) if ident == "01D" else None
+            if breg_pre_heights is not None:
+                put_new(folder / "BREG-PREHEIGHTS.json", breg_pre_heights)
+            tx = unsigned(row, plan, earlier, prestate)
+            require(tx["nonce"] == prestate["nonce"],
+                    "selected original nonce differs from final source prestate")
+            signed, tx_hash = io.sign(row["signer_index"], tx)
+            # Durable marker before the first network send. If any response is
+            # ambiguous, even a different output directory cannot resend.
+            marker = {"id": ident, "hash": tx_hash, "signed_original": signed,
+                      "status": "POST MAY BE AMBIGUOUS"}
+            put_new(attempts / (ident + ".json"), marker)
+            put_new(folder / "ATTEMPT.json", marker)
+            captured = capture_step(io, manifest, row, signed, tx_hash, prestate, folder)
+            if breg_pre_heights is not None:
+                captured["breg_pre_heights"] = breg_pre_heights
+            captured["native_record"] = native_record(io, manifest, plan, row, earlier, captured, folder)
+            captured["record_context"] = {k: resolve(v, earlier)
+                                           for k, v in row["record_context"].items()}
+            captured["decoded_record"] = io.decode_record(row, captured)
+            put_new(folder / "DECODED_RECORD.json", captured["decoded_record"])
+            if ident == "01D":
+                captured["breg"] = io.breg(manifest, plan, tx_hash, captured, folder)
+                put_new(folder / "BREG.json", captured["breg"])
+            put_new(folder / "CAPTURE.json", captured)
+            check_oracle(captured, row["oracle"], ident)
+            put_new(folder / "ORACLE.json", {"id": ident, "status": "PASS"})
+            earlier[ident] = captured
+        put_new(root / "RESULT.json", {"status": "FOUR-STEP-CAPTURED; OWNER REVIEW PENDING",
+                                       "steps": list(earlier)})
+        return earlier
+    except Exception as exc:
+        put_new(root / "ABORT.json", {"completed": list(earlier),
+                                     "error_type": type(exc).__name__, "error": str(exc),
+                                     "status": "STOP; NO RETRY"})
+        raise
+
+
+def load_selected(assembly, expected_sha):
+    assembly = Path(assembly).resolve(strict=True)
+    manifest_raw = (assembly / "manifest.json").read_bytes()
+    require(HASH.fullmatch(expected_sha) and sha(manifest_raw) == expected_sha,
+            "selected manifest differs")
+    manifest = json.loads(manifest_raw)
+    spec = importlib.util.spec_from_file_location("p7_static", assembly / "package/p7/p7-static-review.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    require(module.review(assembly)["manifest_sha256"] == expected_sha,
+            "full native package inventory differs")
+    runtime = assembly / "p7-runtime.sha256"
+    require(sha(runtime.read_bytes()) == manifest.get("p7_runtime_sha256"),
+            "pinned P7 SDK runtime inventory differs")
+    checked = set()
+    for line in runtime.read_text().splitlines():
+        digest, name = line.split("  ", 1)
+        require(HASH.fullmatch(digest) and name.startswith("runner-source/") and
+                ".." not in Path(name).parts and sha((assembly / name).read_bytes()) == digest,
+                "pinned P7 SDK runtime member differs")
+        checked.add(name)
+    require({"runner-source/packages/multiversx-execution-driver/p7-hash-original.mjs",
+             "runner-source/packages/multiversx-execution-driver/p7-op01-signing-bytes.mjs",
+             "runner-source/packages/multiversx-execution-driver/dist/index.js"} <= checked,
+            "native SDK signing/hash codec is not sealed")
+    require({"p7/op01-runner.py", "p7/op01-f5-signer", "p7/op01-f5-seal-verify",
+             "p7/op01-f5-signer.go", "p7/op01-f5-main.go", "p7/op01-select-f5.py",
+             "p7/op01-f5-public-manifest.json", "p7/op01-f5-r1-selection.json"} <= set(manifest["members"]),
+            "OP01 signer or seal-verifier member absent")
+    require(manifest["members"]["p7/op01-f5-public-manifest.json"]["sha256"] ==
+            "9524eda9abf03fd67d5013d223d8332140a8bfd4c483e95dcf76428de3acb5d1" and
+            manifest["members"]["p7/op01-f5-r1-selection.json"]["sha256"] ==
+            "9320500a59c9f9a83f7ef62f5ac529cdeb410616ccd6713a9442677389ae38dd" and
+            not (assembly / "package/synthetic-authority-private.json").exists(),
+            "OP01 F5 public selection or private package boundary differs")
+    member = manifest["members"].get("p7/op01-four-step.json")
+    require(type(member) is dict, "four-step selected packet is not sealed")
+    raw = (assembly / "package/p7/op01-four-step.json").read_bytes()
+    require(member == {"sha256": sha(raw), "bytes": len(raw)}, "four-step packet differs")
+    plan = json.loads(raw)
+    validate_plan(plan)
+    require(plan.get("binding_schema") == "op01-native-keys-v1" and
+            "p7/procedures/op01-key-bindings.py" in manifest["members"],
+            "exact OP01 native key derivation is not sealed")
+    inventory_name = "p7/op01-procedure-inventory.json"
+    inventory_raw = (assembly / "package" / inventory_name).read_bytes()
+    require(sha(inventory_raw) ==
+            "eff0469b0e7cfcd69f2612801de59c81e5653c2b79e6af7d9910126ce0ca9b39" and
+            manifest["members"].get(inventory_name, {}).get("sha256") == sha(inventory_raw),
+            "OP01 selected procedure inventory differs")
+    inventory = json.loads(inventory_raw)
+    require(inventory.get("schema") == "p7-op01-reviewed-procedures-v1" and
+            type(inventory.get("members")) is dict, "OP01 procedure inventory invalid")
+    for name, digest in inventory["members"].items():
+        member_name = "p7/procedures/" + name
+        require(manifest["members"].get(member_name, {}).get("sha256") == digest and
+                sha((assembly / "package" / member_name).read_bytes()) == digest,
+                "OP01 reviewed procedure differs: " + name)
+    template_member = manifest["members"].get("p7/op01-preseal-template.json")
+    require(type(template_member) is dict and
+            template_member.get("sha256") == plan["preseal_template_sha256"] and
+            sha((assembly / "package/p7/op01-preseal-template.json").read_bytes()) ==
+            plan["preseal_template_sha256"] and
+            "p7/op01-compose.py" in manifest["members"],
+            "OP01 immutable preseal template or composer absent")
+    for member_name, selected_sha in (("p7/op01-node-tuple.json", plan["node_tuple_sha256"]),
+                                      ("p7/op01-proof-inputs.json", plan["proof_inputs_sha256"])):
+        member = manifest["members"].get(member_name)
+        require(type(member) is dict and member.get("sha256") == selected_sha and
+                sha((assembly / "package" / member_name).read_bytes()) == selected_sha,
+                "OP01 exact tuple or proof member differs")
+    tuple_input = json.loads((assembly / "package/p7/op01-node-tuple.json").read_bytes())
+    tuple_release = json.loads((assembly / "package/node/config/release.json").read_bytes())
+    require(tuple_input.get("node_commit") == plan["node_commit"] and
+            tuple_input.get("domain_hex") == plan["breg_selection"]["domain_hex"] and
+            tuple_input.get("genesis_shard_hash") == plan["breg_selection"]["genesis_shard_hash"] and
+            tuple_input.get("genesis_meta_hash") == plan["breg_selection"]["genesis_meta_hash"] and
+            tuple_input.get("issuer_shard") == plan["breg_selection"]["shard"] and
+            tuple_input.get("roles") == [item["id"] for item in manifest["roles"]] and
+            tuple_input.get("source_tuple") == tuple_release.get("native_source") and
+            tuple_input.get("binary_members") == tuple_release.get("binary_members") and
+            type(tuple_input.get("config_sha256")) is dict and
+            set(tuple_input["config_sha256"]) == {
+                "nodesSetup.json", "genesis.json", "profile.json", "release.json",
+                "drwa-synthetic-inputs.json", "initial-programme.bin",
+                "deployment-identity.bin", "drwa.toml", "config_validator.toml",
+                "config_observer.toml"} and
+            all(type(digest) is str and HASH.fullmatch(digest)
+                for digest in tuple_input["config_sha256"].values()),
+            "OP01 tuple differs from selected native topology/genesis")
+    require(all(sha((assembly / "package/node/config" / name).read_bytes()) == digest
+                for name, digest in tuple_input["config_sha256"].items()),
+            "OP01 tuple config bytes differ from sealed package")
+    require(all(row["record_decoder"] in manifest["members"] for row in plan["steps"]),
+            "selected native decoder sources are not sealed")
+    require("p7/procedures/op01-breg.py" in manifest["members"],
+            "selected native B_reg collector is not sealed")
+    require(manifest["node"]["commit"] == plan["node_commit"],
+            "selected node tuple differs")
+    cfg = assembly / "package/node/config/drwa.toml"
+    costs = tomllib.loads(cfg.read_text())["DRWASyntheticLifecycle"]
+    require(all(costs.get(k) == v for k, v in plan["factory_costs"].items()),
+            "selected synthetic native prices differ")
+    appointment = manifest["members"].get("p7/op01-genesis-appointment.bin")
+    require(type(appointment) is dict and
+            appointment["sha256"] == plan["genesis_appointment_sha256"] and
+            sha((assembly / "package/p7/op01-genesis-appointment.bin").read_bytes()) == appointment["sha256"],
+            "genesis appointment is not the selected sealed member")
+    c04 = manifest["members"].get("p7/op01-c04.json")
+    require(type(c04) is dict and c04["sha256"] == plan["x70_c04_sha256"] and
+            sha((assembly / "package/p7/op01-c04.json").read_bytes()) == c04["sha256"],
+            "X70 numerical oracle is not the selected sealed member")
+    numerical = json.loads((assembly / "package/p7/op01-c04.json").read_bytes())
+    check_c04(plan, numerical)
+    return assembly, manifest, plan
+
+
+def execution_authority(raw, manifest_sha, custody_raw, owner_raw, review_raw):
+    """A later separately approved record, bound to the immutable package."""
+    record = json.loads(raw)
+    require(type(record) is dict and record.get("schema") == "p7-op01-execution-authority-v1" and
+            record.get("manifest_sha256") == manifest_sha and
+            record.get("approved_steps") == [x[0] for x in STEPS] and
+            record.get("owner_execution_decision") is True and
+            record.get("independent_x42_x47_review") is True and
+            type(record.get("owner_decision_sha256")) is str and HASH.fullmatch(record["owner_decision_sha256"]) and
+            type(record.get("review_sha256")) is str and HASH.fullmatch(record["review_sha256"]) and
+            type(record.get("custody_appointment_sha256")) is str and HASH.fullmatch(record["custody_appointment_sha256"]),
+            "exact-package owner decision, reviews and signing custody absent")
+    require(sha(custody_raw) == record["custody_appointment_sha256"] and
+            sha(owner_raw) == record["owner_decision_sha256"] and
+            sha(review_raw) == record["review_sha256"] and
+            all(manifest_sha.encode() in source for source in (custody_raw, owner_raw, review_raw)),
+            "authority source files are not bound to this exact manifest")
+    return record
+
+
+def main(argv):
+    require(len(argv) == 10 and argv[1] == "execute",
+            "usage: p7-op01-runner.py execute ASSEMBLY MANIFEST_SHA F5_MATERIAL AUTHORITY_JSON CUSTODY OWNER REVIEW NEW_OUTPUT")
+    assembly, manifest, plan = load_selected(argv[2], argv[3])
+    execution_authority(Path(argv[5]).read_bytes(), argv[3],
+                        Path(argv[6]).read_bytes(), Path(argv[7]).read_bytes(),
+                        Path(argv[8]).read_bytes())
+    material = Path(argv[4]).resolve(strict=True)
+    require((material / "programme2-public-manifest.json").is_file() and
+            sha((material / "programme2-public-manifest.json").read_bytes()) == plan["f5_public_manifest_sha256"] and
+            sha((material / "programme2-material-seal.json").read_bytes()) == plan["f5_seal_receipt_sha256"],
+            "F5 selected public material/seal differs")
+    # The exact F5 verifier is built from its signed source into the package.
+    subprocess.run([str(assembly / "package/p7/op01-f5-seal-verify"),
+                    "verify-programme2-seal", str(material)],
+                   stdout=subprocess.DEVNULL, check=True, timeout=15)
+    execute(plan, manifest, NativeIO(assembly, material), argv[9])
+
+
+if __name__ == "__main__":
+    main(sys.argv)

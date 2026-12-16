@@ -1,0 +1,96 @@
+{
+  "all_genesis_shard_hashes": {
+    "0": "012e84ab7b25f11252385e5c3922b81d9fd2475e3133940025e2579d4f30be56",
+    "1": "63f863ed91afc0ee67365b77617ba6bbf804638133e42389085091b7096590eb",
+    "2": "3050ed705ced2573a53b28022a63c7fd0af25c1ad9cb2da5072345b93363d376"
+  },
+  "binary_members": {
+    "filegen": {
+      "binary_sha256": "0d2adfc2073e0165e49395c2d17c1df2d252da022b10fed99b0d2523a4a4612e",
+      "bytes": 57090376
+    },
+    "node": {
+      "binary_sha256": "f817d3b0f61890274b62a51bc93f50e6cb80aaa6a4535df3e2bc196bf2e6c2ee",
+      "bytes": 126383216
+    },
+    "proxy": {
+      "binary_sha256": "c59d4f1cf7b8bf9eb8ff273c44cb2591b296e91d51940238aa5e319b8318ad0e",
+      "bytes": 40924260
+    },
+    "seednode": {
+      "binary_sha256": "41b3a2d3d7075dc2275f4e2142296b19d75c078fd5d0d289fceaca73d2015cfe",
+      "bytes": 66279488
+    },
+    "termui": {
+      "binary_sha256": "58fac32368a1492110972e3212575be76110596730a1aa8f884d6c17d355e169",
+      "bytes": 58808272
+    }
+  },
+  "chain_id": "local-testnet",
+  "config_sha256": {
+    "config_observer.toml": "6ec6439c673a5f8edf46eae00c3093e431cfd44462fa5ab7ac3c7764449490a1",
+    "config_validator.toml": "6ec6439c673a5f8edf46eae00c3093e431cfd44462fa5ab7ac3c7764449490a1",
+    "deployment-identity.bin": "653eaddec76430e995ac1ca028ff0370a28db4f96a7d9f234c01049536d57634",
+    "drwa-synthetic-inputs.json": "cb7056bf4d5a61248cd548176f478c659ff31dec825d1a2a076c38c1bfc9b69c",
+    "drwa.toml": "583d1bd8076fe9d11e33919563f33845c2b4385ae518066f197ee0dcda3dc20b",
+    "genesis.json": "1b4186daed7ff09c61ea3088f1cb4373b5f30723560ffd9b5805e3540cbf0941",
+    "initial-programme.bin": "b94947e31e64bc753360eac3ba7cd63fe991a229f7b232331bed5df6606ca908",
+    "nodesSetup.json": "10adb077e5a73a827e6b020b198a18179e6e06eaa2d7e6ef6d668f32f06a000b",
+    "profile.json": "8a74532861b0fdf858bdf2a84fe501d7cafb3bd326ca2a4a39f86e3f32bd4e1d",
+    "release.json": "ede26e2cdd4b7ca413fed8b02258a242b2d7c39dc8ad833d10e05837a2a66354"
+  },
+  "db_mode": "original-fresh-no-wipe",
+  "domain_hex": "50ece9a72c24715befd4bcb4f1e669fd8230027109b70701579d1c313c4471c7",
+  "factory_costs": {
+    "IntentGas": 351000000,
+    "IssuerAdmissionGas": 185000000,
+    "ProgrammeEnrolmentGas": 255404800
+  },
+  "g6_sha256": "b94947e31e64bc753360eac3ba7cd63fe991a229f7b232331bed5df6606ca908",
+  "genesis_meta_hash": "017e8592830767136b88e0512a9db00a70b52de7fe3fbc47434d49dea28af22d",
+  "genesis_shard_hash": "63f863ed91afc0ee67365b77617ba6bbf804638133e42389085091b7096590eb",
+  "genesis_start": 1797364262,
+  "go_toolchain_sha256": "95499375c24b610cdc9e3684cec920174ec4c4f3f66d35b4332107f0f7d3d27d",
+  "issuer_shard": 1,
+  "listener_scope": "127.0.0.1",
+  "node_commit": "8fc4787aa65859ea1ecdd56529a3898854da8f7d",
+  "operator_window": [
+    1797364022,
+    1797364247
+  ],
+  "profile_sha256": "cb7056bf4d5a61248cd548176f478c659ff31dec825d1a2a076c38c1bfc9b69c",
+  "roles": [
+    "validator0",
+    "validator1",
+    "validator2",
+    "validator3",
+    "validator4",
+    "validator5",
+    "validator6",
+    "validator7",
+    "observer0",
+    "observer1",
+    "observer2",
+    "observer3"
+  ],
+  "schema": "p7-op01-exact-node-tuple-v1",
+  "scope": "SYNTHETIC-LOOPBACK-ONLY",
+  "source_tuple": {
+    "deploy": {
+      "commit": "789ad2361584078cb04280a0af683f2b6ef45dd6",
+      "tree": "2a5b7aeccbb47869a6d175ed180e76de6dd06cda"
+    },
+    "material": {
+      "commit": "818566046dd1f1f118cc6a9c97eab449ef72fb4e",
+      "tree": "ad2d34d94c1ff721afcef3bfac646ee146e82913"
+    },
+    "node": {
+      "commit": "8fc4787aa65859ea1ecdd56529a3898854da8f7d",
+      "tree": "e29e2f09115cf3ca80269e342a5427d9ff3ee334"
+    },
+    "proxy": {
+      "commit": "77e21eb598b1d87f507ab5edc108c06d30339fd5",
+      "tree": "53a27492011bf82ed06946b3d69ce0b2435a4bb4"
+    }
+  }
+}

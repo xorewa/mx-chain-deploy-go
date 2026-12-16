@@ -1,0 +1,42 @@
+{
+  "admission_body_native_hash": "e9dfbb6d032b2bc11a3309b3302dd4a6381e7dbe518e607418e4c6499b162503",
+  "admission_body_sha256": "00b93c819a24778b13ea5b6516cf97b3fd48b51076d743bcf13a5a8e281da0d8",
+  "admission_proof_member_indices": [
+    0,
+    2,
+    4
+  ],
+  "admission_proof_public_keys_hex": [
+    "f492535259bfa42c8cadb001a1ff93c0dedffa9fb11d87fd880155f403d84428",
+    "cb667ebcf6bc0556d43201e2aa6eb609b7075664d3a58400e884930b9398afed",
+    "490539af127e776fd480f56846da966e919a38c5f63124e6f6013d7dc48c7d18"
+  ],
+  "admission_roster_fixture_id": "synthetic-sp2-03-programme-2-roster-1",
+  "admission_roster_index": 0,
+  "commitment_hex": "b9def0e65316efedb8a9fc10f4454e4d2654fe66f786ad48975d374242198fb8",
+  "commitment_rule": "SHA-256 of COMMITMENT_PREIMAGE.bin; synthetic R1 proposal, not a protocol rule",
+  "drwa_synthetic_inputs_sha256": "cb7056bf4d5a61248cd548176f478c659ff31dec825d1a2a076c38c1bfc9b69c",
+  "f5_public_manifest_sha256": "9524eda9abf03fd67d5013d223d8332140a8bfd4c483e95dcf76428de3acb5d1",
+  "independent_body_native_hash": "c2d4ea5f923bd673516263550b90d14115f471ef045c7593680b6d3a2d834da6",
+  "independent_body_sha256": "a2b297d26175e43f0f97e90d8dcd770dd562c28cf13806ede1a57d950ed5683e",
+  "independent_proof_member_indices": [
+    0,
+    2,
+    4
+  ],
+  "independent_proof_public_keys_hex": [
+    "9aaa1b8550ae0b2453a98c422538e1152cbf8595a42e815be48b892129230121",
+    "5a63d7c9807eb04fb5cf0bdc96a33329bae1bc753a1f85f6ed40f4555b18ed01",
+    "8160eebc3c442dd9f3d7add2b186e7a8737f07d4dea1752fd069659ff957379f"
+  ],
+  "independent_roster_fixture_id": "synthetic-sp2-03-programme-2-roster-10",
+  "independent_roster_index": 9,
+  "initial_programme_bin_sha256": "b94947e31e64bc753360eac3ba7cd63fe991a229f7b232331bed5df6606ca908",
+  "issuer_account_index": 1,
+  "issuer_public_key_hex": "aecd002b95ecd650653321fd24ccfc638f1d7f0e3681b2752d4fbe4a87aee273",
+  "programme_ascii": "synthetic-sp2-03-programme-2",
+  "schema": "x74-op01-f5-genesis-r1-proposal-v1",
+  "scope_owner_account_index": 0,
+  "scope_owner_public_key_hex": "12eff44d4da30629b00b85d8cc5f3617412ba3cdfd520402dd25d8ed4e400575",
+  "status": "SYNTHETIC R1 PROPOSAL; X65 REVIEW PENDING; NOT INSTALLED"
+}

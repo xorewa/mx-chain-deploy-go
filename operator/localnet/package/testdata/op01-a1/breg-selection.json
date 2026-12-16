@@ -1,0 +1,21 @@
+{
+  "bounds_status": "SYNTHETIC R1; exact-component R2 measurement pending",
+  "first_leg_oracle": "REGISTRATION_APPLIED only after finalized raw shard header and proof verify",
+  "node_tuple_sha256": "03e3a53c555a080251000ca43841cebb682d2de54b1648f3b3ed0759c3cae99b",
+  "pre_submit_final_height": "RUN_OUTPUT",
+  "schema": "x74-r49-full-breg-selection-v1",
+  "scope": "SYNTHETIC-LOOPBACK-ONLY",
+  "selection": {
+    "domain_hex": "50ece9a72c24715befd4bcb4f1e669fd8230027109b70701579d1c313c4471c7",
+    "genesis_meta_hash": "017e8592830767136b88e0512a9db00a70b52de7fe3fbc47434d49dea28af22d",
+    "genesis_shard_hash": "63f863ed91afc0ee67365b77617ba6bbf804638133e42389085091b7096590eb",
+    "max_replay_blocks": 128,
+    "max_requests": 1024,
+    "max_scanned_blocks": 128,
+    "max_total_bytes": 33554432,
+    "max_wall_seconds": 240,
+    "poll_attempts": 120,
+    "poll_interval_seconds": 1,
+    "shard": 1
+  }
+}

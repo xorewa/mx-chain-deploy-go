@@ -26,7 +26,11 @@ PY
  prior=$(awk '/^replace github.com\/multiversx\/mx-chain-go => github.com\/xorewa\/mx-chain-go /{print $NF}' go.mod)
  test -n "$prior"
  go mod edit -replace="github.com/multiversx/mx-chain-go=$module@$version"
- GOPROXY="file://$proxy" GOFLAGS='-mod=mod -buildvcs=false' go mod download -json "$module@$version" > "$proxy/download.json"
+ # The selected node module is generated here; previously sealed dependency
+ # modules may be read from an explicit, local, read-only proxy.
+ aux_proxy=${DRWA_AUX_MODULE_PROXY:-off}
+ case "$aux_proxy" in off|file:///*) ;; *) echo 'auxiliary module proxy must be local' >&2; exit 2;; esac
+ GOPROXY="file://$proxy,$aux_proxy" GOFLAGS='-mod=mod -buildvcs=false' go mod download -json "$module@$version" > "$proxy/download.json"
  python3 - "$proxy/download.json" "$dir/$version.ziphash" "$version" "$prior" <<'PY'
 import pathlib,json,sys
 receipt,checksum,version,prior=sys.argv[1:]
@@ -37,5 +41,5 @@ if version!=prior:
  p=pathlib.Path('go.sum')
  p.write_text(''.join(l for l in p.read_text().splitlines(keepends=True) if not l.startswith(('github.com/xorewa/mx-chain-go '+prior+' ','github.com/xorewa/mx-chain-go '+prior+'/go.mod '))))
 PY
- go mod verify
+ GOPROXY="file://$proxy,$aux_proxy" go mod verify
 )

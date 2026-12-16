@@ -1,0 +1,38 @@
+{
+  "credits": [
+    {
+      "account_index": 0,
+      "address": "erd1zthlgn2d5vrznvqtshvvchekzaqjhg7dl4fqgqkayhvw6njqq46strkq9h",
+      "balance": "630000000000000000",
+      "delegation": {
+        "address": "",
+        "value": "0"
+      },
+      "stakingvalue": "0",
+      "supply": "630000000000000000"
+    },
+    {
+      "account_index": 1,
+      "address": "erd14mxsq2u4ant9qefny87jfn8uvw836lcwx6qmyafdf7ly4pawufesx5g574",
+      "balance": "7140000000000000000",
+      "delegation": {
+        "address": "",
+        "value": "0"
+      },
+      "stakingvalue": "0",
+      "supply": "7140000000000000000"
+    }
+  ],
+  "existing_entries": 8,
+  "existing_supply": "20000000000000000000000000",
+  "f5_public_manifest_sha256": "9524eda9abf03fd67d5013d223d8332140a8bfd4c483e95dcf76428de3acb5d1",
+  "gas_limit_each": "600000000",
+  "gas_price": "1000000000",
+  "new_total_supply": "20000007770000000000000000",
+  "node_commit": "8fc4787aa65859ea1ecdd56529a3898854da8f7d",
+  "node_tree": "e29e2f09115cf3ca80269e342a5427d9ff3ee334",
+  "registration_value": "5000000000000000000",
+  "schema": "x74-a1-round49-genesis-credit-selection-v1",
+  "status": "X65-ADMITTED SYNTHETIC R1; OFFLINE ASSEMBLY ONLY",
+  "x65_verdict_sha256": "4093cb1d6132238268ed884f8eed84ebac159538cf89d42d58492d440a7c3f92"
+}

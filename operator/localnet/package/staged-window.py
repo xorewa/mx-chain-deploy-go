@@ -85,6 +85,11 @@ def seal_record(assembly):
         op10_receipt_members(manifest, assembly)
     if 'lifecycle_runtime_sha256' in manifest and digest(assembly / 'lifecycle-runtime.sha256') != manifest['lifecycle_runtime_sha256']:
         raise ValueError('sealed lifecycle inventory differs')
+    if 'lifecycle_runtime_sha256' in manifest:
+        if digest(assembly / 'lifecycle-runtime.sha256') != manifest['lifecycle_runtime_sha256']:
+            raise ValueError('sealed lifecycle inventory differs')
+        subprocess.run(['sha256sum', '--check', '--status', 'lifecycle-runtime.sha256'],
+                       cwd=assembly, check=True)
     if 'ordinary_runtime_sha256' in manifest:
         if 'lifecycle_runtime_sha256' in manifest or 'node_build_selection' in manifest:
             raise ValueError('ordinary runner scope differs')

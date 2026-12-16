@@ -1,0 +1,85 @@
+{
+  "action_classes": [
+    {
+      "Name": "RETIRE_PROGRAM",
+      "SubjectKind": 1,
+      "TokenAffecting": true
+    }
+  ],
+  "initial_programme_limits": {
+    "AdmissionRole": [
+      114,
+      101,
+      102,
+      100,
+      101,
+      109,
+      111,
+      45,
+      97,
+      100,
+      109,
+      105,
+      115,
+      115,
+      105,
+      111,
+      110
+    ],
+    "AggregateBytes": 8192,
+    "FieldBytes": 2048,
+    "FileBytes": 4096,
+    "Files": 2,
+    "IndependentRole": [
+      114,
+      101,
+      102,
+      100,
+      101,
+      109,
+      111,
+      45,
+      105,
+      110,
+      100,
+      101,
+      112,
+      101,
+      110,
+      100,
+      101,
+      110,
+      116
+    ],
+    "Members": 5,
+    "NewRecordsPerEpoch": 128,
+    "RecordBytes": 4096,
+    "Records": 128,
+    "RetainedBytes": 131072,
+    "RoleBytes": 64
+  },
+  "lifecycle": {
+    "enforcementEpoch": 2,
+    "enforcementRound": 40,
+    "gasReserveByStep": {
+      "activate": "574366600",
+      "admin-ack": "10810750",
+      "admit": "159765600",
+      "bootstrap": "315557550",
+      "bootstrap-ack": "87900800",
+      "enrol": "255404800",
+      "install": "194936000",
+      "intent": "104173600",
+      "native-ready": "130540500",
+      "open": "67848700",
+      "quiescence": "223259450",
+      "register": "138897400",
+      "seal": "67848700",
+      "setup-ack": "87900800",
+      "setup-ready": "223259450"
+    },
+    "maxCertificateValidityMilliseconds": 596000,
+    "runtimeMilliseconds": 600000,
+    "scope": "pending-decision-synthetic-localnet-only"
+  }
+}

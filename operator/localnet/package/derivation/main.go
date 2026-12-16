@@ -166,5 +166,20 @@ func main() {
 	dig := sha256.Sum256(raw)
 	must(drwa.DecodeDeploymentIdentity(raw, dig[:], []byte(co.ChainID()), c.EpochStartConfig.GenesisEpoch, drwa.DeploymentIdentityBounds{Bytes: 2097152, ChainIDBytes: 13, HeaderBytes: 1048576}, co.InternalMarshalizer(), co.Hasher()))
 	check(os.WriteFile(p("deployment-identity.bin"), raw, 0600))
+	// Public header hashes from this same native fresh-genesis construction.
+	// The caller retains them only for a selected OP01 assembly; ordinary
+	// packages discard the temporary work directory as before.
+	hashes := struct {
+		MetaHash   string            `json:"genesis_meta_hash"`
+		ShardHash  map[string]string `json:"genesis_shard_hashes"`
+		Domain     string            `json:"domain_hex"`
+		ChainID    string            `json:"chain_id"`
+	}{hex.EncodeToString(hash), make(map[string]string), hex.EncodeToString(domain), co.ChainID()}
+	for shard := uint32(0); shard < coord.NumberOfShards(); shard++ {
+		rawShard := must(co.InternalMarshalizer().Marshal(headers[shard]))
+		hashes.ShardHash[fmt.Sprintf("%d", shard)] = hex.EncodeToString(co.Hasher().Compute(string(rawShard)))
+	}
+	selectedRaw := must(json.Marshal(hashes))
+	check(os.WriteFile(filepath.Join(work, "op01-genesis-hashes.json"), selectedRaw, 0600))
 	fmt.Printf("Derived native canonical metachain genesis SHA-256: %x\n", dig)
 }
