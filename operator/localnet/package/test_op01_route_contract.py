@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit, parse_qsl
 
 HERE = Path(__file__).parent
@@ -85,31 +86,61 @@ def selected_errors(runner_source, plan):
     return errors
 
 
+CALLSITE_SURFACES = {
+    "p7-op01-runner.py": {"request", "observe", "path", "observer_request", "open"},
+    "op01-breg.py": {"fetch", "limited", "open"},
+    "p7-campaign-runner.py": {"observer_request", "request", "open"},
+    "p7-native-runner.py": {"request", "open"},
+    "p7-op01-route-probe.py": {"read", "open"},
+}
+
+
+def callsite_fingerprint(override=None):
+    """Hash exact parsed call spans, independent of ast.unparse formatting."""
+    override = override or {}
+    calls = []
+    for filename, names in CALLSITE_SURFACES.items():
+        source = override.get(filename)
+        if source is None:
+            source = (HERE / filename).read_text()
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            function = node.func
+            name = (function.id if isinstance(function, ast.Name) else
+                    function.attr if isinstance(function, ast.Attribute) else None)
+            if name not in names:
+                continue
+            if name == "read" and not isinstance(function, ast.Name):
+                continue
+            segment = ast.get_source_segment(source, node)
+            if segment is None:
+                raise ValueError("selected request call has no source span: " + filename)
+            calls.append(filename + "\t" + segment)
+    return hashlib.sha256("\n".join(sorted(calls)).encode()).hexdigest()
+
+
 class Round49RouteContract(unittest.TestCase):
     def test_transport_callsite_inventory_has_no_unlisted_request(self):
         # The route table covers these complete caller surfaces. A newly added
         # request must update the table and the signed callsite fingerprint.
-        surfaces = {
-            "p7-op01-runner.py": {"request", "observe", "path", "observer_request", "open"},
-            "op01-breg.py": {"fetch", "limited", "open"},
-            "p7-campaign-runner.py": {"observer_request", "request", "open"},
-            "p7-native-runner.py": {"request", "open"},
-            "p7-op01-route-probe.py": {"read", "open"},
-        }
-        calls = []
-        for filename, names in surfaces.items():
-            tree = ast.parse((HERE / filename).read_text())
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Call):
-                    continue
-                function = ast.unparse(node.func)
-                if function.rsplit(".", 1)[-1] not in names:
-                    continue
-                if function.endswith(".read") and function != "read":
-                    continue
-                calls.append(filename + "\t" + ast.unparse(node))
-        digest = hashlib.sha256("\n".join(sorted(calls)).encode()).hexdigest()
-        self.assertEqual(digest, CONTRACT["callsite_sha256"])
+        self.assertEqual(callsite_fingerprint(), CONTRACT["callsite_sha256"])
+
+    def test_callsite_fingerprint_refuses_new_or_changed_request(self):
+        original = (HERE / "p7-op01-runner.py").read_text()
+        mutated = original.replace('f"/address/{address}?onFinalBlock=true"',
+                                   'f"/address/{address}/nonce?onFinalBlock=true"', 1)
+        self.assertNotEqual(mutated, original)
+        for label, changed in (("new call", original + '\nobserve({}, "observer1", "/new/request")\n'),
+                               ("changed call", mutated)):
+            with self.subTest(label=label):
+                self.assertNotEqual(callsite_fingerprint({"p7-op01-runner.py": changed}),
+                                    CONTRACT["callsite_sha256"])
+
+    def test_callsite_fingerprint_does_not_use_interpreter_unparse(self):
+        with patch.object(ast, "unparse", side_effect=AssertionError("unparse called")):
+            self.assertEqual(callsite_fingerprint(), CONTRACT["callsite_sha256"])
 
     def test_route_stub_is_sourced_from_exact_go_files_when_supplied(self):
         node = os.environ.get("OP01_ROUND49_NODE_SOURCE")

@@ -275,7 +275,12 @@ class F35RecordTests(unittest.TestCase):
             tree = ast.parse((package / (module + '.py')).read_text())
             defs = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == name]
             self.assertEqual(len(defs), 1, cls)
-            self.assertEqual([ast.unparse(b) for b in defs[0].bases], ['unittest.TestCase'], cls)
+            self.assertEqual(len(defs[0].bases), 1, cls)
+            base = defs[0].bases[0]
+            self.assertIsInstance(base, ast.Attribute, cls)
+            self.assertEqual(base.attr, 'TestCase', cls)
+            self.assertIsInstance(base.value, ast.Name, cls)
+            self.assertEqual(base.value.id, 'unittest', cls)
             found[cls] = tuple(sorted(n.name for n in defs[0].body if isinstance(
                 n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith('test')))
         self.assertEqual(found, {c: tuple(sorted(m)) for c, m in kitlib.REAL_TEST_ROSTER.items()})

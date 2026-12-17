@@ -1,7 +1,7 @@
 {
   "node_commit": "8fc4787aa65859ea1ecdd56529a3898854da8f7d",
   "proxy_commit": "77e21eb598b1d87f507ab5edc108c06d30339fd5",
-  "callsite_sha256": "fd9ba75d6578af2668388071b3579f35efcf227aa840833680697d011d47255e",
+  "callsite_sha256": "a50057c366af02362e424f44c98d17fb74638f00a54f2c8ef8ca04106d3d8ed3",
   "source_sha256": {
     "node/api/groups/addressGroup.go": "abcc15d9278b4cae1299f91e45157f6136a4cce0ba8d25148bb6170a3301c679",
     "node/api/groups/blockGroup.go": "b9bc385155ca91b7bd1c1067b061361e721b32c2f47a9f7988ebaeafcd3b5076",
