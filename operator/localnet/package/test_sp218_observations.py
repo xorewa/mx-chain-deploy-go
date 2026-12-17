@@ -314,7 +314,9 @@ class PredicateTest(unittest.TestCase):
                 for key,value in (("hash",successor["hash"]),("nonce",3),("rootHash",opposite),("rootHash",successor_root)):
                     bad=copy.deepcopy(control);bad["response"]["data"]["blockInfo"][key]=value
                     unchanged=copy.deepcopy(bad)
-                    with self.subTest(key=key,value=value),self.assertRaisesRegex(obs.ObservationFailure,"^read not anchored to final state$"):
+                    field={"hash":"block hash","nonce":"block nonce","rootHash":"state root"}[key]
+                    with self.subTest(key=key,value=value),self.assertRaisesRegex(obs.ObservationFailure,
+                            "^read not anchored to final state: "+field+"$"):
                         check(bad)
                     self.assertEqual(bad,unchanged)
                     self.assertEqual(calls[-1],(bytes.fromhex(h),1))
@@ -397,7 +399,7 @@ class PredicateTest(unittest.TestCase):
                     obs.projection(spec,control,bindings)
                 bad=copy.deepcopy(control);bad["response"]["data"]["blockInfo"]["rootHash"]=header_root
                 unchanged=copy.deepcopy(bad)
-                with self.assertRaisesRegex(obs.ObservationFailure,"^read not anchored to final state$"):
+                with self.assertRaisesRegex(obs.ObservationFailure,"^read not anchored to final state: state root$"):
                     obs.projection(spec,bad,bindings,scheduled_state_lookup=lookup)
                 self.assertEqual(bad,unchanged)
                 self.assertEqual(control,pristine)
@@ -429,7 +431,9 @@ class PredicateTest(unittest.TestCase):
                     else:
                         bad["rootProof"]["headers"][0]["native"]["executionResults"]=[]
                     unchanged=copy.deepcopy(bad)
-                    with self.assertRaisesRegex(obs.ObservationFailure,"^read not anchored to final state$"):
+                    expected=("^read not anchored to final state: block hash$" if fault=="requested_root"
+                              else "^read not anchored to final state$")
+                    with self.assertRaisesRegex(obs.ObservationFailure,expected):
                         obs.projection(spec,bad,bindings,scheduled_state_lookup=unexpected_lookup)
                     self.assertEqual(bad,unchanged)
                 self.assertEqual(control,pristine)

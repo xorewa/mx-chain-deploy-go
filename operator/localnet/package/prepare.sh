@@ -330,6 +330,15 @@ else
 fi
 export LOCAL_OVERRIDES="$pkg/local-overrides.sh"
 bash "$a/pinned/node-source/scripts/testnet/config.sh" >"$a/config-generation.log" 2>&1
+if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
+ [[ -n "${DRWA_SP218_GENERATED_FIXTURE:-}" && -n "${DRWA_SP218_GENERATED_FIXTURE_SHA256:-}" ]] || {
+  echo 'SP2-18 selected native generation inputs absent' >&2; exit 2; }
+ python3 -I -B "$here/sp218_generated_fixture.py" "$a" "$DRWA_SP218_GENERATED_FIXTURE" \
+     "$DRWA_SP218_GENERATED_FIXTURE_SHA256" generation
+ [[ -n "${DRWA_SP218_GENESIS_START:-}" ]] || {
+  echo 'SP2-18 needs an explicit reviewed genesis clock' >&2; exit 2; }
+ python3 -I -B "$here/sp218_clock.py" "$pkg/node/config/nodesSetup.json" "$DRWA_SP218_GENESIS_START"
+fi
 # Keep the actual generator before the final sealed filegen replaces it.
 # Both binaries were built from the verified deploy archive and locked graph;
 # record the module build information and hashes outside the sealed package.
@@ -355,6 +364,17 @@ else
  python3 "$here/configure.py" "$cfg"
 fi
 if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
+ [[ -n "${DRWA_SP218_DONOR_PEM:-}" && -n "${DRWA_SP218_DONOR_SHA256:-}" &&
+    -n "${DRWA_SP218_DONOR_ADDRESS:-}" ]] || {
+  echo 'SP2-18 selected genesis donor input absent' >&2; exit 2; }
+ python3 -I -B "$here/sp218_genesis_donor.py" "$a" "$DRWA_SP218_DONOR_PEM" \
+     "$DRWA_SP218_DONOR_SHA256" "$DRWA_SP218_DONOR_ADDRESS"
+ if [[ -n "${DRWA_SP218_ISSUER_PUBLIC_INPUT:-}" ]]; then
+  [[ -n "${DRWA_SP218_ISSUER_PUBLIC_SHA256:-}" ]] || {
+   echo 'SP2-18 explicit issuer pin absent' >&2; exit 2; }
+  python3 -I -B "$here/sp218_select_issuer.py" "$cfg" \
+      "$DRWA_SP218_ISSUER_PUBLIC_INPUT" "$DRWA_SP218_ISSUER_PUBLIC_SHA256"
+ fi
  python3 -I -B "$here/lifecycle/sp218_observations.py" configure-guardian "$cfg"
 fi
 python3 "$here/make-synthetic-inputs.py" "$cfg"
@@ -366,6 +386,13 @@ else
  python3 "$here/make-synthetic-inputs.py" "$cfg"
 fi
 python3 "$here/make-ceb-inputs.py" "$cfg"
+if [[ -n "${DRWA_SP218_FEATURE_MODE:-}" ]]; then
+ [[ -n "${DRWA_SP218_SEGMENT:-}" && "${DRWA_SP218_ACCOUNT_MODE:-}" == unmarked &&
+    -n "${DRWA_SP218_FEATURE_INPUT:-}" && -n "${DRWA_SP218_FEATURE_SHA256:-}" ]] || {
+  echo 'SP2-18 U feature selection incomplete' >&2; exit 2; }
+ python3 -I -B "$here/sp218_feature_overlay.py" "$cfg" \
+    "$DRWA_SP218_FEATURE_INPUT" "$DRWA_SP218_FEATURE_SHA256" "$DRWA_SP218_FEATURE_MODE"
+fi
 cp "$a/pinned/components/synthetic-material-tool" "$pkg/synthetic-material-tool"
 if [[ "$p7_op01_four_step" == 1 ]]; then
  PYTHONDONTWRITEBYTECODE=1 python3 "$pkg/p7/op01-select-f5.py" \
@@ -380,6 +407,10 @@ elif [[ -n "$selected_pin" ]]; then
  "$pkg/synthetic-material-tool" prepare "$pkg" --sp218-restart "--selected-inputs-sha256=$selected_pin"
 else
  "$pkg/synthetic-material-tool" prepare "$pkg"
+fi
+if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
+ python3 -I -B "$here/sp218_generated_fixture.py" "$a" "$DRWA_SP218_GENERATED_FIXTURE" \
+     "$DRWA_SP218_GENERATED_FIXTURE_SHA256" material
 fi
 if [[ "$p7_op01_four_step" == 1 ]]; then
  [[ "$(sha256sum "$cfg/drwa-synthetic-inputs.json" | cut -d' ' -f1)" == "$op01_selected_profile_sha" &&

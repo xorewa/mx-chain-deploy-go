@@ -76,7 +76,7 @@ if sp218_name:
  sp218=segment(sp218_name)
  runtime={name:sha for sha,name in (line.split('  ',1) for line in (assembly/'ordinary-runtime.sha256').read_text().splitlines() if '  ' in line)}
  prefix='ordinary-runner-source/packages/multiversx-execution-driver/'
- for entry in ['sp218-session.py','sp218_restart.py',prefix+'sp218-canonical.mjs',prefix+'sp218-runner.mjs',prefix+'sp218-runner-core.mjs',prefix+'sp218-pair-keys.mjs',prefix+'sp218_observations.py']:
+ for entry in ['sp218-session.py','sp218_restart.py','sp218-u-setup.py','p7-op01-runner.py','p7-native-runner.py','p7-campaign-runner.py','op01-breg.py','op01-record-common.py',prefix+'sp218-canonical.mjs',prefix+'sp218-runner.mjs',prefix+'sp218-runner-core.mjs',prefix+'sp218-pair-keys.mjs',prefix+'sp218-u-sign.mjs',prefix+'sp218-u-ordinary-sign.mjs',prefix+'test-sp218-u-sign.mjs',prefix+'p7-hash-original.mjs',prefix+'sp218_observations.py']:
   if not (assembly/entry).is_file() or runtime.get(entry)!=hashlib.sha256((assembly/entry).read_bytes()).hexdigest():
    raise ValueError('SP2-18 runtime member is not sealed: '+entry)
 qualification=None
@@ -103,7 +103,7 @@ if (pkg/'p7/op01-runner.py').is_file():
  expected_public='9524eda9abf03fd67d5013d223d8332140a8bfd4c483e95dcf76428de3acb5d1'
  expected_selection='9320500a59c9f9a83f7ef62f5ac529cdeb410616ccd6713a9442677389ae38dd'
  expected_template='757b6287bee24bd9ec8bb47bf0f157c3e1d10953de854009a8f44c8a35bc8f5d'
- expected_inventory='f7907a9936429a86923d8f89485562fc154598be74d66bedfdae0d0b2f2d0b98'
+ expected_inventory='29b2034eab32696883f00c02f3a9d2ef011c4229a868e5aca2c64d593ed084f5'
  if (not (pkg/'p7/op01-base-profile.json').is_file() or
      digest(pkg/'p7/op01-base-profile.json')!=expected_base or
      not (pkg/'p7/op01-genesis-appointment.bin').is_file() or
@@ -260,6 +260,36 @@ elif SP2_13_PROCEDURES[sp2_13] is not None:
   manifest['sp2_13_composed_bounds']=dict(SP2_13_COMPOSED_BOUNDS)
 if sp218 is not None:
  if 'ordinary_runtime_sha256' not in manifest: raise ValueError('SP2-18 ordinary runtime missing')
+ public_signers=Path(os.environ.get('DRWA_SP218_ISSUER_PUBLIC_INPUT',''))
+ public_signers_sha=os.environ.get('DRWA_SP218_ISSUER_PUBLIC_SHA256','')
+ if (not public_signers.is_file() or public_signers.is_symlink() or
+     not re.fullmatch(r'[0-9a-f]{64}',public_signers_sha) or
+     digest(public_signers)!=public_signers_sha):
+  raise ValueError('SP2-18 selected public signers absent or changed')
+ selected_signers=json.loads(public_signers.read_bytes())
+ if (selected_signers.get('schema')!='sp218-synthetic-public-signers-r1' or
+     selected_signers.get('addresses',{}).get('issuer',{}).get('address')!=
+       json.loads((cfg/'drwa-sp218-issuer.json').read_bytes()).get('issuer')):
+  raise ValueError('SP2-18 issuer and public signer selection differ')
+ manifest['sp218_signers_public_sha256']=public_signers_sha
+ if os.environ.get('DRWA_SP218_FEATURE_MODE'):
+  from sp218_feature_overlay import manifest_selection
+  manifest.update(manifest_selection(cfg,os.environ['DRWA_SP218_FEATURE_MODE'],
+      os.environ.get('DRWA_SP218_ACCOUNT_MODE',''),os.environ.get('DRWA_SP218_FEATURE_SHA256','')))
+ donor_file=assembly/'sp218-donor-public.json'
+ donor=json.loads(donor_file.read_text())
+ if (donor.get('schema')!='sp218-conserved-genesis-donor-v1' or donor.get('shard')!=2 or
+     donor.get('genesis_sha256')!=members['node/config/genesis.json']['sha256'] or
+     donor.get('wallet_sha256')!=members['node/config/walletKey.pem']['sha256'] or
+     donor.get('address') not in [x['address'] for x in json.loads((cfg/'genesis.json').read_text())]):
+  raise ValueError('SP2-18 conserved genesis donor differs')
+ manifest['sp218_donor_public']={'sha256':digest(donor_file),'record':donor}
+ fixture_pin=assembly/'sp218-generation-fixture.sha256'
+ selected_fixture=fixture_pin.read_text().strip()
+ if len(selected_fixture)!=64 or any(c not in '0123456789abcdef' for c in selected_fixture):
+  raise ValueError('SP2-18 generation fixture selection differs')
+ manifest['sp218_generation_fixture_sha256']=selected_fixture
+ manifest['sp218_ordinary_sdk_commit']='9a30824361d7f7099c3ad27d97b5c998c726a977'
  shutil.copy2(src/'sp218_launch.py',operator/'sp218_launch.py')
  shutil.copy2(src/'sp218_qualified_launch_startup_view.py',operator/'sp218_qualified_launch_startup_view.py')
  qualified=operator/'sp218_qualified_launch_startup_view.py'

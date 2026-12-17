@@ -34,8 +34,8 @@ class A1Observation(unittest.TestCase):
                 measure.report(measure.TREE, CHOICE)
         original = measure.breg.WorkBudget
         class Narrow(original):
-            def __init__(self, choice, fetch):
-                super().__init__(choice, fetch)
+            def __init__(self, choice, fetch, capture=None):
+                super().__init__(choice, fetch, capture)
                 self.requests = 1
         with patch.object(measure.breg, "WorkBudget", Narrow):
             with self.assertRaisesRegex(ValueError, "request limit"):

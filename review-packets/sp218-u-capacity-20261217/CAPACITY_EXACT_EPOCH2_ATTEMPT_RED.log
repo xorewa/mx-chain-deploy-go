@@ -1,0 +1,11 @@
+drwa-run-slot: 2026-12-17 02:26:03 slot .drwa-focused-quick.lock cores 0-23
+--- FAIL: TestQualX56SP218Epoch2ExactRegistrationSelectionAndSettlement (0.48s)
+    x70_a1_shape_mirror_test.go:709: 
+        	Error Trace:	<programme>/build/x56-sp218-u-gas-r52/factory/processing/x70_a1_shape_mirror_test.go:709
+        	            				<programme>/build/x56-sp218-u-gas-r52/factory/processing/qual_x56_sp218_epoch2_registration_capacity_test.go:62
+        	Error:      	Received unexpected error:
+        	            	DRWA evaluated-header context is inactive: the block in evaluation is before DRWA enforcement
+        	Test:       	TestQualX56SP218Epoch2ExactRegistrationSelectionAndSettlement
+FAIL
+FAIL	github.com/multiversx/mx-chain-go/factory/processing	0.495s
+FAIL

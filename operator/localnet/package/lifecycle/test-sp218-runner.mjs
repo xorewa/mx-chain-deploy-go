@@ -1,6 +1,51 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {checkFresh,checkFunding,checkCheckpoint,runSteps,approveFinalizedV3Start} from "./sp218-runner-core.mjs";
+import {checkFresh,checkFunding,selectedSetupPrestate,checkFeatureActivation,checkDisabledSetupWindow,featureFinalNonce,checkCheckpoint,runSteps,approveFinalizedV3Start,corruptGuardianSignature,observeNativeReassignment,selectedFundingSources} from "./sp218-runner-core.mjs";
+test("disabled U refuses a setup window at every finalized shard before ordinary submission",()=>{
+  const h="a".repeat(64),config={arm:"candidate",epoch:2,round:40,enforcement:1000000};
+  const points=[0,1,2,4294967295].map(shard=>({shard,
+    status:{erd_shard_id:shard,erd_highest_final_nonce:10},
+    block:{shard,nonce:10,epoch:2,round:40,status:"on-chain",hash:h,stateRootHash:h}}));
+  assert.doesNotThrow(()=>checkDisabledSetupWindow(config,points));
+  for(const shard of [0,1,2,4294967295]){
+    const crossed=points.map(point=>point.shard===shard?{...point,block:{...point.block,epoch:1000000}}:point);
+    assert.throws(()=>checkDisabledSetupWindow(config,crossed),/disabled/);
+  }
+  assert.throws(()=>checkDisabledSetupWindow({...config,enforcement:2},points));
+  assert.throws(()=>checkDisabledSetupWindow(config,points.slice(1)));
+});
+test("feature activation waits for the first final block and refuses malformed status",()=>{
+  assert.equal(featureFinalNonce({erd_shard_id:0,erd_highest_final_nonce:0},0),null);
+  assert.equal(featureFinalNonce({erd_shard_id:0,erd_highest_final_nonce:5},0),5);
+  for(const bad of [null,{erd_shard_id:1,erd_highest_final_nonce:5},
+    {erd_shard_id:0,erd_highest_final_nonce:-1},{erd_shard_id:0,erd_highest_final_nonce:"5"}])
+    assert.throws(()=>featureFinalNonce(bad,0));
+});
+test("U feature activation requires every final shard coordinate after native epoch and round",()=>{
+  const config={arm:"candidate",epoch:2,round:40,enforcement:2};
+  const shards=[0,1,2,4294967295],h="a".repeat(64);
+  const points=shards.map(shard=>({shard,status:{erd_shard_id:shard,erd_highest_final_nonce:10},
+    block:{shard,nonce:10,round:40,epoch:2,status:"on-chain",hash:h,stateRootHash:h}}));
+  assert.equal(checkFeatureActivation("enabled",config,points),true);
+  assert.equal(checkFeatureActivation("enabled",config,points.map((p,i)=>i===2?{...p,block:{...p.block,round:39}}:p)),false);
+  assert.equal(checkFeatureActivation("disabled",{...config,enforcement:1000000},points),true);
+  assert.throws(()=>checkFeatureActivation("disabled",{...config,enforcement:1000000},
+    points.map(p=>({...p,block:{...p.block,epoch:1000000}}))),/disabled/);
+  for(const bad of [points.slice(1),points.map((p,i)=>i===0?{...p,status:{...p.status,erd_highest_final_nonce:9}}:p),
+    points.map((p,i)=>i===1?{...p,block:{...p.block,status:"pending"}}:p),
+    points.map((p,i)=>i===3?{...p,block:{...p.block,stateRootHash:"bad"}}:p)])
+    assert.throws(()=>checkFeatureActivation("enabled",config,bad));
+  assert.throws(()=>checkFeatureActivation("enabled",{...config,enforcement:1000000},points));
+});
+test("selected donors cover every wallet reserve and their own funding fees",()=>{
+  const source=[{address:"a",balance:"1000"},{address:"b",balance:"300"},{address:"c",balance:"150"}];
+  const shardOf=x=>({a:0,b:1,c:2})[x];
+  const wallets=[{shard:0},{shard:0},{shard:1},{shard:2}];
+  assert.deepEqual(selectedFundingSources(source,shardOf,wallets,100n,10n),{0:"a",1:"b",2:"c"});
+  assert.throws(()=>selectedFundingSources(source.map((x,i)=>i===2?{...x,balance:"100"}:x),shardOf,wallets,100n,10n),/cannot pay/);
+  assert.throws(()=>selectedFundingSources(source.map((x,i)=>i===0?{...x,balance:"219"}:x),shardOf,wallets,100n,10n),/cannot pay/);
+  assert.throws(()=>selectedFundingSources(source,()=>0,wallets,100n,10n),/shard/);
+});
 const genesis=[{address:"owner",stakingvalue:"10"}],nodes={initialNodes:[{address:"reward",pubkey:"public"}]},
   direct=[{address:"owner",total:"10"}],delegated=[{delegatorAddress:"delegator",total:"5"}],rewards=[{pubkey:"public",address:"actual-reward"}];
 test("fresh wallet eligibility requires all actual staking/owner sources",()=>{
@@ -26,6 +71,106 @@ test("funding requires canonical same-shard transfer and final exact fresh balan
   assert.throws(()=>check(row,before,{...after,projection:{balance:"9",nonce:0}}));
   assert.throws(()=>check(row,before,{...after,observed:{block:{nonce:1}}}));
 });
+test("setup receipt binds the issuer's post-registration nonce and balance before funding",()=>{
+  const row={history:{status:"success",sender:"owner",receiver:"issuer",sourceShard:0,destinationShard:0,
+      value:"10",hash:"h",blockHash:"b",blockNonce:9},process_status:{status:"success"},
+    canonical_legs:[{history:{hash:"h"},block:{hash:"b"}}]};
+  const before={observed:{block:{nonce:8}},projection:{nonce:3,balance:"7"}};
+  const after={observed:{block:{nonce:9}},projection:{nonce:3,balance:"17"}};
+  const receipt={nonce:3,balance:"7"};
+  assert.doesNotThrow(()=>checkFunding(row,before,after,10n,0,"owner","issuer",receipt));
+  assert.throws(()=>checkFunding(row,before,after,10n,0,"owner","issuer",{...receipt,nonce:2}),/prestate/);
+  assert.throws(()=>checkFunding(row,before,after,10n,0,"owner","issuer",{...receipt,balance:"8"}),/prestate/);
+  assert.throws(()=>checkFunding(row,before,after,10n,0,"owner","issuer"),/prestate/);
+  assert.throws(()=>checkFunding(row,before,{...after,projection:{nonce:4,balance:"17"}},10n,0,"owner","issuer",receipt));
+});
+test("marked setup receipt binds B, B3/CAS holder, source manifest and every ordinary account",()=>{
+  const hash="a".repeat(64),other="b".repeat(64),segment={name:"guardian-transfer",wallets:["issuer","same"]};
+  const receipt={schema:"sp218-native-setup-receipt-v1",manifest_sha256:hash,segment:segment.name,
+    holder:"same",b_registration_hash:other,holder_decision_hash:other,
+    issuer_nonce_before:0,setup_steps:[
+      {id:"01B",signer:"issuer",nonce:0,hash:other},
+      {id:"01C",signer:"issuer",nonce:1,hash:other},
+      {id:"01D",signer:"issuer",nonce:2,hash:other}],
+    native_profile:{holder:"same",marked:true,control_epoch:0,root_hash:other},
+    ordinary_token_state_sha256:other,
+    ordinary_accounts:{issuer:{nonce:3,balance:"7"},same:{nonce:0,balance:"0"}}};
+  assert.deepEqual(selectedSetupPrestate({sp218_account_mode:"marked"},segment,hash,receipt),receipt.ordinary_accounts);
+  const afterOrdinaryA={...receipt,issuer_nonce_before:4,
+    setup_steps:receipt.setup_steps.map((step,i)=>({...step,nonce:4+i})),
+    ordinary_accounts:{...receipt.ordinary_accounts,issuer:{nonce:7,balance:"7"}}};
+  assert.deepEqual(selectedSetupPrestate({sp218_account_mode:"marked"},segment,hash,afterOrdinaryA),afterOrdinaryA.ordinary_accounts);
+  for(const bad of [null,{...receipt,manifest_sha256:other},{...receipt,holder:"issuer"},
+      {...receipt,native_profile:{...receipt.native_profile,marked:false}},
+      {...receipt,ordinary_accounts:{issuer:{nonce:3,balance:"7"}}},
+      {...receipt,ordinary_accounts:{...receipt.ordinary_accounts,issuer:{nonce:2,balance:"7"}}},
+      {...receipt,setup_steps:receipt.setup_steps.slice(0,2)},
+      {...receipt,setup_steps:receipt.setup_steps.map((s,i)=>i===2?{...s,nonce:0}:s)},
+      {...receipt,setup_steps:receipt.setup_steps.map((s,i)=>i===2?{...s,hash:hash}:s),b_registration_hash:other}])
+    assert.throws(()=>selectedSetupPrestate({sp218_account_mode:"marked"},segment,hash,bad));
+  assert.deepEqual(selectedSetupPrestate({sp218_account_mode:"unmarked"},segment,hash,null),{});
+  assert.throws(()=>selectedSetupPrestate({sp218_account_mode:"unmarked"},segment,hash,receipt));
+  const issuerOnly={name:"ac-supply",wallets:["issuer"]};
+  assert.deepEqual(selectedSetupPrestate({sp218_account_mode:"marked"},issuerOnly,hash,
+    {...receipt,segment:issuerOnly.name,holder:"issuer",native_profile:{...receipt.native_profile,holder:"issuer"},
+      ordinary_accounts:{issuer:{nonce:3,balance:"7"}}}),{issuer:{nonce:3,balance:"7"}});
+});
+test("selected unmarked U setup binds native B registration and issuer nonce without a holder decision",()=>{
+  const hash="a".repeat(64),b="b".repeat(64),c="c".repeat(64);
+  const segment={name:"ac-supply",wallets:["issuer","remote1"]};
+  const manifest={schema:"f3-sealed-localnet-manifest-v1",sp218_account_mode:"unmarked",sp218_feature_mode:"enabled"};
+  const receipt={schema:"sp218-native-unmarked-setup-receipt-v1",manifest_sha256:hash,
+    segment:segment.name,b_registration_hash:b,ordinary_token_state_sha256:c,
+    issuer_nonce_before:2,setup_steps:[
+      {id:"01B",signer:"issuer",nonce:2,hash:c},
+      {id:"01C",signer:"issuer",nonce:3,hash:c},
+      {id:"01D",signer:"issuer",nonce:4,hash:b}],
+    ordinary_accounts:{issuer:{nonce:5,balance:"7"},remote1:{nonce:0,balance:"0"}}};
+  assert.deepEqual(selectedSetupPrestate(manifest,segment,hash,receipt),receipt.ordinary_accounts);
+  for(const bad of [null,{...receipt,manifest_sha256:b},{...receipt,segment:"other"},
+      {...receipt,b_registration_hash:c},{...receipt,ordinary_token_state_sha256:null},
+      {...receipt,ordinary_accounts:{issuer:{nonce:5,balance:"7"}}},
+      {...receipt,ordinary_accounts:{...receipt.ordinary_accounts,issuer:{nonce:4,balance:"7"}}},
+      {...receipt,setup_steps:receipt.setup_steps.slice(1)},
+      {...receipt,setup_steps:receipt.setup_steps.map((s,i)=>i===2?{...s,nonce:6}:s)},
+      {...receipt,holder_decision_hash:c},{...receipt,native_profile:{marked:true}}])
+    assert.throws(()=>selectedSetupPrestate(manifest,segment,hash,bad));
+  assert.throws(()=>selectedSetupPrestate({...manifest,sp218_feature_mode:"disabled"},segment,hash,receipt));
+  assert.deepEqual(selectedSetupPrestate({sp218_account_mode:"unmarked"},segment,hash,null),{});
+});
+test("unmarked upstream arm binds ordinary-only nonce setup without native B credit",()=>{
+  const hash="a".repeat(64),tx="b".repeat(64),state="c".repeat(64);
+  const segment={name:"ac-supply",wallets:["issuer"]};
+  const manifest={schema:"sp218-upstream-reference-v1",sp218_account_mode:"unmarked",sp218_feature_mode:"enabled"};
+  const receipt={schema:"sp218-reference-ordinary-prestate-receipt-v1",manifest_sha256:hash,
+    segment:segment.name,ordinary_token_state_sha256:state,issuer_nonce_before:0,
+    setup_steps:[{id:"ordinary-1",signer:"issuer",nonce:0,hash:tx},
+      {id:"ordinary-2",signer:"issuer",nonce:1,hash:tx},
+      {id:"ordinary-3",signer:"issuer",nonce:2,hash:tx}],
+    ordinary_accounts:{issuer:{nonce:3,balance:"7"}}};
+  assert.deepEqual(selectedSetupPrestate(manifest,segment,hash,receipt),receipt.ordinary_accounts);
+  for(const bad of [null,{...receipt,b_registration_hash:tx},
+      {...receipt,ordinary_accounts:{issuer:{nonce:2,balance:"7"}}},
+      {...receipt,setup_steps:[{...receipt.setup_steps[0],nonce:2},receipt.setup_steps[1]]},
+      {...receipt,ordinary_token_state_sha256:null}])
+    assert.throws(()=>selectedSetupPrestate(manifest,segment,hash,bad));
+  assert.throws(()=>selectedSetupPrestate({...manifest,schema:"f3-sealed-localnet-manifest-v1"},segment,hash,receipt));
+});
+test("disabled U candidate uses fresh ordinary genesis and refuses all setup credit",()=>{
+  const hash="a".repeat(64), stepHash="b".repeat(64);
+  const segment={name:"ac-supply",wallets:["issuer","same"]};
+  const manifest={schema:"f3-sealed-localnet-manifest-v1",sp218_account_mode:"unmarked",sp218_feature_mode:"disabled"};
+  const receipt={schema:"sp218-disabled-ordinary-prestate-receipt-v1",manifest_sha256:hash,
+    segment:segment.name,ordinary_token_state_sha256:stepHash,
+    issuer_nonce_before:0,setup_steps:[1,2,3].map((n,i)=>({id:`ordinary-${n}`,signer:"issuer",nonce:i,hash:stepHash})),
+    ordinary_accounts:{issuer:{nonce:3,balance:"7"},same:{nonce:0,balance:"0"}}};
+  assert.deepEqual(selectedSetupPrestate(manifest,segment,hash,null),{});
+  for(const bad of [receipt,{...receipt,b_registration_hash:stepHash},
+    {...receipt,schema:"sp218-native-unmarked-setup-receipt-v1"},
+    {...receipt,setup_steps:receipt.setup_steps.map((s,i)=>i===2?{...s,id:"01D"}:s)}])
+    assert.throws(()=>selectedSetupPrestate(manifest,segment,hash,bad));
+  assert.throws(()=>selectedSetupPrestate({...manifest,sp218_feature_mode:"enabled"},segment,hash,null));
+});
 test("restart stays inside one segment and retains every earlier transaction",async()=>{
   const seen=[],steps=[{id:"a",kind:"transaction"},{id:"before_restart",kind:"checkpoint",reads:[]},
     {id:"restart",kind:"restart"},{id:"after_restart",kind:"checkpoint",reads:[]},{id:"b",kind:"transaction"}];
@@ -41,6 +186,68 @@ test("restart stays inside one segment and retains every earlier transaction",as
   await assert.rejects(runSteps({steps},{...adapter,restart:async()=>{throw Error("restart refused");}}),/restart refused/);
   await assert.rejects(runSteps({steps},{...adapter,retained:async()=>{throw Error("history missing");}}),/history missing/);
   assert.throws(()=>checkCheckpoint(["a"],["b"]));
+});
+test("mode and reassignment steps preserve the paired checkpoint and retained history",async()=>{
+  const seen=[];
+  const steps=[{id:"selected-config",kind:"role-mode"},{id:"A",kind:"transaction"},
+    {id:"before_reassignment",kind:"checkpoint",reads:[]},
+    {id:"reassignment",kind:"reassignment"},
+    {id:"after_reassignment",kind:"checkpoint",reads:[]}];
+  const adapter={rowBudget(){},roleMode:async s=>({role:s.id}),transaction:async()=>({tx:"A"}),
+    read:async()=>({value:["retained"]}),reassignment:async()=>({status:"OBSERVED"}),
+    retained:async r=>{seen.push("retained:"+r.tx);return r;},emit:r=>seen.push(r.id)};
+  await runSteps({steps},adapter);
+  assert.deepEqual(seen,["selected-config","A","before_reassignment","reassignment",
+    "retained:A","after_reassignment"]);
+  await assert.rejects(runSteps({steps:[steps[3]]},adapter),/checkpoint/);
+  await assert.rejects(runSteps({steps},{...adapter,reassignment:async()=>{throw Error("unobserved");}}),/unobserved/);
+});
+test("prepool refusal is observed without invented history or retained replay",async()=>{
+  const seen=[];
+  const steps=[{id:"gas-refusal",kind:"submission-refusal"},
+    {id:"before_constraints",kind:"checkpoint",reads:[]},
+    {id:"rollback",kind:"checkpoint",reads:[]}];
+  const adapter={rowBudget(){},submissionRefusal:async()=>({submission_error:{message:"low gas"}}),
+    read:async()=>({value:["unchanged"]}),retained:async()=>{throw Error("invented history");},
+    emit:r=>seen.push(r.id)};
+  await runSteps({steps},adapter);
+  assert.deepEqual(seen,["gas-refusal","before_constraints","rollback"]);
+  await assert.rejects(runSteps({steps},{...adapter,submissionRefusal:async()=>{throw Error("hash accepted");}}),/hash accepted/);
+});
+test("paired release stops before a second signed original",async()=>{
+  const submitted=[],released=[];
+  const steps=[{id:"A",kind:"transaction"},{id:"C",kind:"transaction"}];
+  const adapter={rowBudget(){},transaction:async step=>{submitted.push(step.id);return {id:step.id};},
+    emit:row=>row.id,afterStep:async(step,digest)=>{
+      released.push([step.id,digest]);
+      if(step.id==="A")throw Error("paired step differs");
+    }};
+  await assert.rejects(runSteps({steps},adapter),/paired step differs/);
+  assert.deepEqual(submitted,["A"]);
+  assert.deepEqual(released,[["A","A"]]);
+});
+test("guardian signature mutation changes one byte and refuses absent signatures",()=>{
+  const valid=Buffer.alloc(64,7), invalid=corruptGuardianSignature(valid);
+  assert.equal(invalid.length,valid.length);
+  assert.equal(invalid[0],valid[0]^1);
+  assert.deepEqual(invalid.subarray(1),valid.subarray(1));
+  assert.equal(valid[0],7);
+  assert.throws(()=>corruptGuardianSignature(Buffer.alloc(0)),/guardian signature/);
+});
+test("reassignment observer needs changed identity placement and later final agreement",async()=>{
+  const key="ab".repeat(96),hash="a".repeat(64),root="b".repeat(64);
+  const metric=(shard,epoch,nonce)=>({erd_node_type:"validator",erd_is_syncing:0,
+    erd_public_key_block_sign:key,erd_epoch_number:epoch,erd_shard_id:shard,
+    erd_current_round:nonce+2,erd_nonce:nonce,erd_highest_final_nonce:nonce-1});
+  let round=0;
+  const status=async()=>{round++;return {validator2:round===1?metric(0,3,10):metric(1,4,round>2?14:12),
+    observer1:{erd_shard_id:1,erd_is_syncing:0,erd_highest_final_nonce:13}};};
+  const block=async()=>({shard:1,nonce:13,round:15,hash,stateRootHash:root});
+  const found=await observeNativeReassignment(status,block,async()=>{},()=>10000,2,["validator2"]);
+  assert.equal(found.reconciled[0].role,"validator2");
+  assert.deepEqual(found.reconciled[0].validator_block,found.reconciled[0].observer_block);
+  await assert.rejects(observeNativeReassignment(async()=>({validator2:metric(0,3,10)}),block,
+    async()=>{},()=>0,2,["validator2"]),/reassignment/);
 });
 import {collectOrdinaryRaw} from "./sp218-canonical.mjs";
 test("same-shard raw observer retains canonical receipt and refuses missing commitments",async()=>{

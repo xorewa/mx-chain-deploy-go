@@ -138,6 +138,27 @@ class PublicChain:
 
 
 class BReg(unittest.TestCase):
+    def test_last_public_response_is_custodied_before_proof_assertion(self):
+        choice={'max_scanned_blocks':1,'max_replay_blocks':1,'max_requests':2,
+                'max_total_bytes':1024,'max_wall_seconds':10}
+        seen=[]
+        budget=b.WorkBudget(choice,lambda *_:{'value':'raw-native-response'},seen.append)
+        response=budget.fetch({},'observer3','/proof/root-hash/test')
+        self.assertEqual(response,seen[-1]['response'])
+        self.assertEqual(seen[-1]['route'],'/proof/root-hash/test')
+        self.assertEqual(seen[-1]['role'],'observer3')
+        world=PublicChain()
+        observed=[]
+        def hostile(manifest,role,route,payload=None):
+            response=world.get(manifest,role,route,payload)
+            if role=='observer3' and route.startswith('/proof/root-hash/'):
+                return {**response,'value':'00'}
+            return response
+        with self.assertRaisesRegex(ValueError,'proof leaf value differs'):
+            b.collect(world.input(),hostile,capture_response=observed.append)
+        self.assertEqual(observed[-1]['response']['value'],'00')
+        self.assertTrue(observed[-1]['route'].startswith('/proof/root-hash/'))
+
     def test_native_logical_value_and_two_independent_refusals(self):
         key, value = b"G6", b"admitted appointment"
         root, witness = proof_for(key, value)

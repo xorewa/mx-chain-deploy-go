@@ -1,0 +1,91 @@
+diff --git a/factory/processing/x70_a1_shape_mirror_test.go b/factory/processing/x70_a1_shape_mirror_test.go
+index c106889b8fd..148feed22e8 100644
+--- a/factory/processing/x70_a1_shape_mirror_test.go
++++ b/factory/processing/x70_a1_shape_mirror_test.go
+@@ -30,6 +30,7 @@ import (
+ 	crypto "github.com/multiversx/mx-chain-crypto-go"
+ 	"github.com/multiversx/mx-chain-crypto-go/signing"
+ 	"github.com/multiversx/mx-chain-crypto-go/signing/ed25519"
++	"github.com/multiversx/mx-chain-go/common"
+ 	"github.com/multiversx/mx-chain-go/config"
+ 	factoryMock "github.com/multiversx/mx-chain-go/factory/mock"
+ 	"github.com/multiversx/mx-chain-go/process"
+@@ -40,6 +41,7 @@ import (
+ 	"github.com/multiversx/mx-chain-go/state"
+ 	"github.com/multiversx/mx-chain-go/testscommon"
+ 	"github.com/multiversx/mx-chain-go/testscommon/drwaBuilders"
++	"github.com/multiversx/mx-chain-go/testscommon/economicsmocks"
+ 	"github.com/multiversx/mx-chain-go/testscommon/integrationtests"
+ 	"github.com/multiversx/mx-chain-go/vm"
+ 	vmcommon "github.com/multiversx/mx-chain-vm-common-go"
+@@ -523,6 +525,11 @@ func x56URunMirrorMode(t *testing.T, stop int, underfunded bool) {
+ }
+ 
+ func x70A1RunMirrorSelected(t *testing.T, strong bool, stop int, finalA1 bool, uMode bool, underfunded ...bool) {
++	x70A1RunMirrorSelectedWithRegistrationHook(t, strong, stop, finalA1, uMode, false, nil, underfunded...)
++}
++
++func x70A1RunMirrorSelectedWithRegistrationHook(t *testing.T, strong bool, stop int, finalA1 bool, uMode bool,
++	epoch2 bool, onRegistration func(*transaction.Transaction), underfunded ...bool) {
+ 	short := len(underfunded) != 0 && underfunded[0]
+ 	mirrorNotBefore, mirrorNotAfter, mirrorBlockTime := uint64(qualSP238NotBefore), uint64(qualSP238NotAfter), uint64(qualSP238BlockTime)
+ 	if uMode {
+@@ -647,6 +654,19 @@ func x70A1RunMirrorSelected(t *testing.T, strong bool, stop int, finalA1 bool, u
+ 		routeMeters = &x70A1RouteMeters{hash: hashMeter, store: storeMeter}
+ 	}
+ 	w := qualSP238HLeaseWithIngressHash(t, genesis, func(pcf *processComponentsFactory) {
++		if epoch2 {
++			candidate, _, _ := qualS1OverlayCandidate(t, 2)
++			pcf.drwaConfigurationCandidate = candidate
++			base := qualSP225Flags()
++			flags := qualSP225Flags()
++			flags.IsFlagEnabledInEpochCalled = func(flag core.EnableEpochFlag, epoch uint32) bool {
++				if flag == common.SupernovaFlag {
++					return epoch >= 2
++				}
++				return base.IsFlagEnabled(flag)
++			}
++			pcf.coreData.(*factoryMock.CoreComponentsMock).EnableEpochsHandlerField = flags
++		}
+ 		pcf.drwaInitialProgrammeStartup.Limits = limits
+ 		if finalA1 {
+ 			pcf.systemSCConfig.ESDTSystemSCConfig.BaseIssuingCost = "5000000000000000000"
+@@ -665,6 +685,15 @@ func x70A1RunMirrorSelected(t *testing.T, strong bool, stop int, finalA1 bool, u
+ 		pcf.drwaRegistrationIngressInputs.admitGas = prices["admit"]
+ 		pcf.drwaRegistrationIngressInputs.intentGas = prices["intent"]
+ 	})
++	if epoch2 {
++		fees := w.source.FeeHandler.(*economicsmocks.EconomicsHandlerMock)
++		fees.MaxGasLimitPerTxCalled = func() uint64 { return 600_000_000 }
++		fees.MaxGasLimitPerTxInEpochCalled = func(epoch uint32) uint64 { return 600_000_000 }
++		fees.MaxGasLimitPerBlockCalled = func(shard uint32) uint64 { return 12_000_000_000 }
++		fees.MaxGasLimitPerBlockForSafeCrossShardCalled = func() uint64 { return 600_000_000 }
++		fees.MaxGasLimitPerMiniBlockCalled = func(shard uint32) uint64 { return 250_000_000 }
++		fees.MaxGasLimitPerMiniBlockForSafeCrossShardCalled = func() uint64 { return 250_000_000 }
++	}
+ 	if hashMeter != nil {
+ 		w.source.Hasher = hashMeter
+ 	}
+@@ -696,7 +725,11 @@ func x70A1RunMirrorSelected(t *testing.T, strong bool, stop int, finalA1 bool, u
+ 	_, err = w.node.user.Commit()
+ 	require.NoError(t, err)
+ 	require.NoError(t, w.node.owner.BeginExecution())
+-	header := &block.MetaBlockV3{Nonce: 50, Round: 500, Epoch: 12, TimestampMs: mirrorBlockTime, ChainID: []byte("inert-chain")}
++	mirrorEpoch := uint32(12)
++	if epoch2 {
++		mirrorEpoch = 2
++	}
++	header := &block.MetaBlockV3{Nonce: 50, Round: 500, Epoch: mirrorEpoch, TimestampMs: mirrorBlockTime, ChainID: []byte("inert-chain")}
+ 	raw, err := w.source.ProtoMarshalizer.Marshal(header)
+ 	require.NoError(t, err)
+ 	require.NoError(t, w.owners.BeginBlock(header, w.source.Hasher.Compute(string(raw))))
+@@ -1014,6 +1047,9 @@ func x70A1RunMirrorSelected(t *testing.T, strong bool, stop int, finalA1 bool, u
+ 		registerValue = big.NewInt(5_000_000_000_000_000_000)
+ 	}
+ 	registerTx, registerHash, registerReceipt := x70A1Original(t, w, issuerKey, issuer, 2, registerValue, limit, gasPrice, callD)
++	if onRegistration != nil {
++		onRegistration(registerTx)
++	}
+ 	if lateProof {
+ 		x70A1RefusedStep(t, w, issuerSource, registerTx, registerHash, registerReceipt, "01D-late-proof")
+ 		return

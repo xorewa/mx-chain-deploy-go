@@ -1,0 +1,323 @@
+drwa-run-slot: 2026-12-17 00:39:47 slot .drwa-focused-quick.lock cores 0-23
+=== RUN   TestX56UPublicShapeFixture
+--- PASS: TestX56UPublicShapeFixture (0.00s)
+=== RUN   TestX56UExactShapeFourStepR2
+=== RUN   TestX56UExactShapeFourStepR2/A
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_STORE step=01A call_bytes=4569 reads=55 read_bytes=8375 writes=5 written_bytes=1591 account_reads=36 account_writes=3 storage_units=23919750
+    x70_a1_shape_mirror_test.go:745: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_HASH step=01A call_bytes=4569 source_hash_calls=0 metachain_hash_calls=74 metachain_native_hash_calls=71 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:745: X70_C04_FULL_STEP function=DRWAEnrolProgrammeAuthorities data_bytes=4569 elapsed_ns=21993532
+    x70_a1_shape_mirror_test.go:747: X70_OP01_STRONG_01A call_bytes=4569 hash_calls=74 native_hash_calls=71 hash_input_bytes=36198 hash_max_input_bytes=4737 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:749: X70_C04_MIRROR_01A typed_error=<nil>
+    x70_a1_shape_mirror_test.go:752: X70_C04_MIRROR_01A g6_bytes=931 call_bytes=4569 payer=971fdfa139ec0835e2df20cf1f0c37c289e52d27b6b70ad14f5df95b9153b204 pre_balance=630000000000000000 pre_nonce=0 booked_balance=30000000000000000 post_balance=367691700000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=255404800000000000 meta_accumulator_before=0 meta_accumulator_after=255404800000000000 refund_gas_callback=337691700
+=== RUN   TestX56UExactShapeFourStepR2/B
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_STORE step=01A call_bytes=4569 reads=55 read_bytes=8375 writes=5 written_bytes=1591 account_reads=36 account_writes=3 storage_units=23919750
+    x70_a1_shape_mirror_test.go:745: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_HASH step=01A call_bytes=4569 source_hash_calls=0 metachain_hash_calls=74 metachain_native_hash_calls=71 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:745: X70_C04_FULL_STEP function=DRWAEnrolProgrammeAuthorities data_bytes=4569 elapsed_ns=22107482
+    x70_a1_shape_mirror_test.go:747: X70_OP01_STRONG_01A call_bytes=4569 hash_calls=74 native_hash_calls=71 hash_input_bytes=36198 hash_max_input_bytes=4737 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:749: X70_C04_MIRROR_01A typed_error=<nil>
+    x70_a1_shape_mirror_test.go:752: X70_C04_MIRROR_01A g6_bytes=931 call_bytes=4569 payer=26a18b95316ea5e0e4d08700fb9fdb215158996b2ecb22de5ec135e4e692e5e0 pre_balance=630000000000000000 pre_nonce=0 booked_balance=30000000000000000 post_balance=367691700000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=255404800000000000 meta_accumulator_before=0 meta_accumulator_after=255404800000000000 refund_gas_callback=337691700
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_STORE step=01B call_bytes=897 reads=55 read_bytes=10303 writes=3 written_bytes=430 account_reads=40 account_writes=3 storage_units=11045150
+    x70_a1_shape_mirror_test.go:848: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_HASH step=01B call_bytes=897 source_hash_calls=0 metachain_hash_calls=110 metachain_native_hash_calls=107 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:848: X70_C04_FULL_STEP function=DRWAAdmitIssuer data_bytes=897 elapsed_ns=14614294
+    x70_a1_shape_mirror_test.go:850: X70_OP01_STRONG_01B call_bytes=897 hash_calls=110 native_hash_calls=107 hash_input_bytes=18946 hash_max_input_bytes=1065 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:852: X70_C04_MIRROR_01B typed_error=<nil>
+    x70_a1_shape_mirror_test.go:855: X70_C04_MIRROR_01B call_bytes=897 payer=d9e4a09ef3db0bfea01df1a24115db97ffb3cc3443cb039bdb17f0fe1fd4773c pre_balance=7140000000000000000 pre_nonce=0 booked_balance=6540000000000000000 post_balance=6953604500000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=185000000000000000 meta_accumulator_before=255404800000000000 meta_accumulator_after=440404800000000000 refund_gas_callback=413604500
+=== RUN   TestX56UExactShapeFourStepR2/C
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_STORE step=01A call_bytes=4569 reads=55 read_bytes=8375 writes=5 written_bytes=1591 account_reads=36 account_writes=3 storage_units=23919750
+    x70_a1_shape_mirror_test.go:745: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_HASH step=01A call_bytes=4569 source_hash_calls=0 metachain_hash_calls=74 metachain_native_hash_calls=71 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:745: X70_C04_FULL_STEP function=DRWAEnrolProgrammeAuthorities data_bytes=4569 elapsed_ns=34097618
+    x70_a1_shape_mirror_test.go:747: X70_OP01_STRONG_01A call_bytes=4569 hash_calls=74 native_hash_calls=71 hash_input_bytes=36198 hash_max_input_bytes=4737 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:749: X70_C04_MIRROR_01A typed_error=<nil>
+    x70_a1_shape_mirror_test.go:752: X70_C04_MIRROR_01A g6_bytes=931 call_bytes=4569 payer=73e5be7c7bf8bc435a05f1bfff8041cd6cc8b45423da720dbf837485a1bc1dc0 pre_balance=630000000000000000 pre_nonce=0 booked_balance=30000000000000000 post_balance=367691700000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=255404800000000000 meta_accumulator_before=0 meta_accumulator_after=255404800000000000 refund_gas_callback=337691700
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_STORE step=01B call_bytes=897 reads=55 read_bytes=10303 writes=3 written_bytes=430 account_reads=40 account_writes=3 storage_units=11045150
+    x70_a1_shape_mirror_test.go:848: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_HASH step=01B call_bytes=897 source_hash_calls=0 metachain_hash_calls=110 metachain_native_hash_calls=107 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:848: X70_C04_FULL_STEP function=DRWAAdmitIssuer data_bytes=897 elapsed_ns=13644112
+    x70_a1_shape_mirror_test.go:850: X70_OP01_STRONG_01B call_bytes=897 hash_calls=110 native_hash_calls=107 hash_input_bytes=18946 hash_max_input_bytes=1065 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:852: X70_C04_MIRROR_01B typed_error=<nil>
+    x70_a1_shape_mirror_test.go:855: X70_C04_MIRROR_01B call_bytes=897 payer=6c0699340f91499c7433a38dc98f046159759ceb77290a05dca811c148faf098 pre_balance=7140000000000000000 pre_nonce=0 booked_balance=6540000000000000000 post_balance=6953604500000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=185000000000000000 meta_accumulator_before=255404800000000000 meta_accumulator_after=440404800000000000 refund_gas_callback=413604500
+    x70_a1_shape_mirror_test.go:970: X70_OP01_ROUTE_STORE step=01C call_bytes=7763 reads=29 read_bytes=6369 writes=2 written_bytes=1534 account_reads=18 account_writes=3 storage_units=20292450
+    x70_a1_shape_mirror_test.go:970: X70_C04_RESULTS nonce=1 count=1
+    x70_a1_shape_mirror_test.go:970: X70_OP01_ROUTE_HASH step=01C call_bytes=7763 source_hash_calls=0 metachain_hash_calls=152 metachain_native_hash_calls=149 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:970: X70_C04_FULL_STEP function=DRWARegisterBootstrapIntent data_bytes=7763 elapsed_ns=51521845
+    x70_a1_shape_mirror_test.go:972: X70_OP01_STRONG_01C call_bytes=7763 hash_calls=152 native_hash_calls=149 hash_input_bytes=76909 hash_max_input_bytes=7933 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:976: X70_C04_MIRROR_01C call_bytes=7763 payer=6c0699340f91499c7433a38dc98f046159759ceb77290a05dca811c148faf098 pre_balance=6953604500000000000 pre_nonce=1 booked_balance=6353604500000000000 post_balance=6590910000000000000 post_nonce=2 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=351000000000000000 meta_accumulator_before=440404800000000000 meta_accumulator_after=791404800000000000 refund_gas_callback=237305500
+=== RUN   TestX56UExactShapeFourStepR2/D
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_STORE step=01A call_bytes=4569 reads=55 read_bytes=8375 writes=5 written_bytes=1591 account_reads=36 account_writes=3 storage_units=23919750
+    x70_a1_shape_mirror_test.go:745: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_HASH step=01A call_bytes=4569 source_hash_calls=0 metachain_hash_calls=74 metachain_native_hash_calls=71 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:745: X70_C04_FULL_STEP function=DRWAEnrolProgrammeAuthorities data_bytes=4569 elapsed_ns=22679517
+    x70_a1_shape_mirror_test.go:747: X70_OP01_STRONG_01A call_bytes=4569 hash_calls=74 native_hash_calls=71 hash_input_bytes=36198 hash_max_input_bytes=4737 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:749: X70_C04_MIRROR_01A typed_error=<nil>
+    x70_a1_shape_mirror_test.go:752: X70_C04_MIRROR_01A g6_bytes=931 call_bytes=4569 payer=df0d8cc5ef6b686b262954434d166e143b48a4ad64c6b1189193e37ea15becd0 pre_balance=630000000000000000 pre_nonce=0 booked_balance=30000000000000000 post_balance=367691700000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=255404800000000000 meta_accumulator_before=0 meta_accumulator_after=255404800000000000 refund_gas_callback=337691700
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_STORE step=01B call_bytes=897 reads=55 read_bytes=10303 writes=3 written_bytes=430 account_reads=40 account_writes=3 storage_units=11045150
+    x70_a1_shape_mirror_test.go:848: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_HASH step=01B call_bytes=897 source_hash_calls=0 metachain_hash_calls=110 metachain_native_hash_calls=107 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:848: X70_C04_FULL_STEP function=DRWAAdmitIssuer data_bytes=897 elapsed_ns=13039227
+    x70_a1_shape_mirror_test.go:850: X70_OP01_STRONG_01B call_bytes=897 hash_calls=110 native_hash_calls=107 hash_input_bytes=18946 hash_max_input_bytes=1065 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:852: X70_C04_MIRROR_01B typed_error=<nil>
+    x70_a1_shape_mirror_test.go:855: X70_C04_MIRROR_01B call_bytes=897 payer=109added8bf890f5890da7074b5934c8b7ce3cb7f214aa58d86f0b6ab32e6fcc pre_balance=7140000000000000000 pre_nonce=0 booked_balance=6540000000000000000 post_balance=6953604500000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=185000000000000000 meta_accumulator_before=255404800000000000 meta_accumulator_after=440404800000000000 refund_gas_callback=413604500
+    x70_a1_shape_mirror_test.go:970: X70_OP01_ROUTE_STORE step=01C call_bytes=7763 reads=29 read_bytes=6369 writes=2 written_bytes=1534 account_reads=18 account_writes=3 storage_units=20292450
+    x70_a1_shape_mirror_test.go:970: X70_C04_RESULTS nonce=1 count=1
+    x70_a1_shape_mirror_test.go:970: X70_OP01_ROUTE_HASH step=01C call_bytes=7763 source_hash_calls=0 metachain_hash_calls=152 metachain_native_hash_calls=149 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:970: X70_C04_FULL_STEP function=DRWARegisterBootstrapIntent data_bytes=7763 elapsed_ns=41459062
+    x70_a1_shape_mirror_test.go:972: X70_OP01_STRONG_01C call_bytes=7763 hash_calls=152 native_hash_calls=149 hash_input_bytes=76909 hash_max_input_bytes=7933 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:976: X70_C04_MIRROR_01C call_bytes=7763 payer=109added8bf890f5890da7074b5934c8b7ce3cb7f214aa58d86f0b6ab32e6fcc pre_balance=6953604500000000000 pre_nonce=1 booked_balance=6353604500000000000 post_balance=6590910000000000000 post_nonce=2 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=351000000000000000 meta_accumulator_before=440404800000000000 meta_accumulator_after=791404800000000000 refund_gas_callback=237305500
+    x70_a1_shape_mirror_test.go:1026: X70_OP01_ROUTE_STORE step=01D call_bytes=6218 reads=136 read_bytes=41619 writes=19 written_bytes=6010 account_reads=76 account_writes=13 storage_units=83690950
+    x70_a1_shape_mirror_test.go:1026: X70_C04_RESULTS nonce=2 count=4
+    x70_a1_shape_mirror_test.go:1026: X70_OP01_ROUTE_HASH step=01D call_bytes=6218 source_hash_calls=0 metachain_hash_calls=481 metachain_native_hash_calls=478 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:1026: X70_C04_FULL_STEP function=DRWARegisterToken data_bytes=6218 elapsed_ns=104176714
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_STRONG_01D call_bytes=6218 hash_calls=481 native_hash_calls=478 hash_input_bytes=164502 hash_max_input_bytes=6395 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=84 site=github.com/multiversx/mx-chain-go/process/drwa.scopedAdmissionTime
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=76 site=github.com/multiversx/mx-chain-go/process/drwa.withHeaderTime
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=72 site=github.com/multiversx/mx-chain-go/process/drwa.(*registrationRecords).identity
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=54 site=github.com/multiversx/mx-chain-go/process/drwa.(*authorityBodyCodec).decode
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=40 site=github.com/multiversx/mx-chain-go/process/drwa.(*scopedAdmissionRecords).digest
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=32 site=github.com/multiversx/mx-chain-go/process/drwa.(*registrationApprovalCodec).hash
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=28 site=github.com/multiversx/mx-chain-go/process/drwa.(*registrationRecords).creationProperties.func1
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=16 site=github.com/multiversx/mx-chain-go/process/drwa.(*registrationCallVerifier).VerifyRegistration
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=15 site=github.com/multiversx/mx-chain-go/process/drwa.(*registrationNativeLease).check.func1
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=9 site=github.com/multiversx/mx-chain-go/process/drwa.bootstrapReadinessTransition.func1
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=8 site=github.com/multiversx/mx-chain-go/process/drwa.scopedAdmissionLease
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=7 site=github.com/multiversx/mx-chain-go/process/drwa.(*registrationRecords).creationProperties
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=5 site=github.com/multiversx/mx-chain-go/process/drwa.(*FinalityImport).executingBlock
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=4 site=github.com/multiversx/mx-chain-go/process/drwa.(*convergenceRecords).value
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=4 site=github.com/multiversx/mx-chain-go/process/drwa.(*registrationCandidate).WithDRWANativeCall.func1.1
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=3 site=github.com/multiversx/mx-chain-go/process/drwa.bootstrapDependencyCommitment
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=3 site=github.com/multiversx/mx-chain-go/process/drwa.LocalDependencyCommitment
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=3 site=github.com/multiversx/mx-chain-go/process/drwa.(*convergenceRecords).encode
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=2 site=github.com/multiversx/mx-chain-go/process/drwa.(*RegistrationAdmission).authenticatedCreationDigest
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=2 site=github.com/multiversx/mx-chain-go/process/drwa.(*ConvergenceHost).identity
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=2 site=github.com/multiversx/mx-chain-go/process/drwa.(*CarrierFunding).binding
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=2 site=github.com/multiversx/mx-chain-go/process/drwa.(*registrationCandidate).WithDRWANativeCall
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=2 site=github.com/multiversx/mx-chain-go/process/drwa.(*ConvergenceHost).admissionPlan
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=2 site=github.com/multiversx/mx-chain-go/process/drwa.(*CarrierFunding).priceIdentity
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=1 site=github.com/multiversx/mx-chain-go/process/drwa.(*RegistrationAdmission).checkAuthenticatedCreation
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=1 site=github.com/multiversx/mx-chain-go/process/drwa.(*RegistrationIntentOwner).registerTokenForCommittedCreation.func1
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=1 site=github.com/multiversx/mx-chain-go/process/drwa.(*RegistrationAdmission).bindCreationGuard.func1
+    x70_a1_shape_mirror_test.go:1032: X70_C04_MIRROR_01D call_bytes=6218 payer=109added8bf890f5890da7074b5934c8b7ce3cb7f214aa58d86f0b6ab32e6fcc pre_balance=6590910000000000000 pre_nonce=2 booked_balance=990910000000000000 post_balance=1011533000000000000 post_nonce=3 source_fee=0 gas_limit=600000000 gas_price=1000000000 issue_value=5000000000000000000 meta_fee=551389200000000000 meta_accumulator_before=791404800000000000 meta_accumulator_after=1342794000000000000 refund_gas_callback=20623000
+--- PASS: TestX56UExactShapeFourStepR2 (0.95s)
+    --- PASS: TestX56UExactShapeFourStepR2/A (0.14s)
+    --- PASS: TestX56UExactShapeFourStepR2/B (0.18s)
+    --- PASS: TestX56UExactShapeFourStepR2/C (0.29s)
+    --- PASS: TestX56UExactShapeFourStepR2/D (0.35s)
+=== RUN   TestX56UExactShapeUnderfundedRefuses
+=== RUN   TestX56UExactShapeUnderfundedRefuses/A
+    x70_a1_shape_mirror_test.go:741: X70_OP01_TARIFF_ONE_LESS step=01A gas_limit=262308299 root_unchanged=true refusal_seen=true
+=== RUN   TestX56UExactShapeUnderfundedRefuses/B
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_STORE step=01A call_bytes=4569 reads=55 read_bytes=8375 writes=5 written_bytes=1591 account_reads=36 account_writes=3 storage_units=23919750
+    x70_a1_shape_mirror_test.go:745: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_HASH step=01A call_bytes=4569 source_hash_calls=0 metachain_hash_calls=74 metachain_native_hash_calls=71 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:745: X70_C04_FULL_STEP function=DRWAEnrolProgrammeAuthorities data_bytes=4569 elapsed_ns=22456786
+    x70_a1_shape_mirror_test.go:747: X70_OP01_STRONG_01A call_bytes=4569 hash_calls=74 native_hash_calls=71 hash_input_bytes=36198 hash_max_input_bytes=4737 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:749: X70_C04_MIRROR_01A typed_error=<nil>
+    x70_a1_shape_mirror_test.go:752: X70_C04_MIRROR_01A g6_bytes=931 call_bytes=4569 payer=bc7cabd683f669d64ff429bfe66ac3377e21f3d3bc2cee6ac93773b176579f84 pre_balance=630000000000000000 pre_nonce=0 booked_balance=30000000000000000 post_balance=367691700000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=255404800000000000 meta_accumulator_before=0 meta_accumulator_after=255404800000000000 refund_gas_callback=337691700
+    x70_a1_shape_mirror_test.go:844: X70_OP01_TARIFF_ONE_LESS step=01B gas_limit=186395499 root_unchanged=true refusal_seen=true
+=== RUN   TestX56UExactShapeUnderfundedRefuses/C
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_STORE step=01A call_bytes=4569 reads=55 read_bytes=8375 writes=5 written_bytes=1591 account_reads=36 account_writes=3 storage_units=23919750
+    x70_a1_shape_mirror_test.go:745: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_HASH step=01A call_bytes=4569 source_hash_calls=0 metachain_hash_calls=74 metachain_native_hash_calls=71 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:745: X70_C04_FULL_STEP function=DRWAEnrolProgrammeAuthorities data_bytes=4569 elapsed_ns=22629123
+    x70_a1_shape_mirror_test.go:747: X70_OP01_STRONG_01A call_bytes=4569 hash_calls=74 native_hash_calls=71 hash_input_bytes=36198 hash_max_input_bytes=4737 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:749: X70_C04_MIRROR_01A typed_error=<nil>
+    x70_a1_shape_mirror_test.go:752: X70_C04_MIRROR_01A g6_bytes=931 call_bytes=4569 payer=452e87f92bf4b565dc9567930b85cd49f09c0bef535d5f4cb765fe937e339228 pre_balance=630000000000000000 pre_nonce=0 booked_balance=30000000000000000 post_balance=367691700000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=255404800000000000 meta_accumulator_before=0 meta_accumulator_after=255404800000000000 refund_gas_callback=337691700
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_STORE step=01B call_bytes=897 reads=55 read_bytes=10303 writes=3 written_bytes=430 account_reads=40 account_writes=3 storage_units=11045150
+    x70_a1_shape_mirror_test.go:848: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_HASH step=01B call_bytes=897 source_hash_calls=0 metachain_hash_calls=110 metachain_native_hash_calls=107 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:848: X70_C04_FULL_STEP function=DRWAAdmitIssuer data_bytes=897 elapsed_ns=11512148
+    x70_a1_shape_mirror_test.go:850: X70_OP01_STRONG_01B call_bytes=897 hash_calls=110 native_hash_calls=107 hash_input_bytes=18946 hash_max_input_bytes=1065 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:852: X70_C04_MIRROR_01B typed_error=<nil>
+    x70_a1_shape_mirror_test.go:855: X70_C04_MIRROR_01B call_bytes=897 payer=1702a89865e27c8a487c747454f93d31af0319c288bf660ef61cd567c0a047b0 pre_balance=7140000000000000000 pre_nonce=0 booked_balance=6540000000000000000 post_balance=6953604500000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=185000000000000000 meta_accumulator_before=255404800000000000 meta_accumulator_after=440404800000000000 refund_gas_callback=413604500
+    x70_a1_shape_mirror_test.go:966: X70_OP01_TARIFF_ONE_LESS step=01C gas_limit=362694499 root_unchanged=true refusal_seen=true
+=== RUN   TestX56UExactShapeUnderfundedRefuses/D
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_STORE step=01A call_bytes=4569 reads=55 read_bytes=8375 writes=5 written_bytes=1591 account_reads=36 account_writes=3 storage_units=23919750
+    x70_a1_shape_mirror_test.go:745: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_HASH step=01A call_bytes=4569 source_hash_calls=0 metachain_hash_calls=74 metachain_native_hash_calls=71 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:745: X70_C04_FULL_STEP function=DRWAEnrolProgrammeAuthorities data_bytes=4569 elapsed_ns=21764149
+    x70_a1_shape_mirror_test.go:747: X70_OP01_STRONG_01A call_bytes=4569 hash_calls=74 native_hash_calls=71 hash_input_bytes=36198 hash_max_input_bytes=4737 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:749: X70_C04_MIRROR_01A typed_error=<nil>
+    x70_a1_shape_mirror_test.go:752: X70_C04_MIRROR_01A g6_bytes=931 call_bytes=4569 payer=bb31525922db2440b8445ae81626df388cf9e31aa04a4531f41fc932bbf92f7c pre_balance=630000000000000000 pre_nonce=0 booked_balance=30000000000000000 post_balance=367691700000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=255404800000000000 meta_accumulator_before=0 meta_accumulator_after=255404800000000000 refund_gas_callback=337691700
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_STORE step=01B call_bytes=897 reads=55 read_bytes=10303 writes=3 written_bytes=430 account_reads=40 account_writes=3 storage_units=11045150
+    x70_a1_shape_mirror_test.go:848: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_HASH step=01B call_bytes=897 source_hash_calls=0 metachain_hash_calls=110 metachain_native_hash_calls=107 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:848: X70_C04_FULL_STEP function=DRWAAdmitIssuer data_bytes=897 elapsed_ns=14884234
+    x70_a1_shape_mirror_test.go:850: X70_OP01_STRONG_01B call_bytes=897 hash_calls=110 native_hash_calls=107 hash_input_bytes=18946 hash_max_input_bytes=1065 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:852: X70_C04_MIRROR_01B typed_error=<nil>
+    x70_a1_shape_mirror_test.go:855: X70_C04_MIRROR_01B call_bytes=897 payer=e77dae9ec2cfdc992deca3e7b77b37c2040328e2add52a4195e03f95d12c0fdc pre_balance=7140000000000000000 pre_nonce=0 booked_balance=6540000000000000000 post_balance=6953604500000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=185000000000000000 meta_accumulator_before=255404800000000000 meta_accumulator_after=440404800000000000 refund_gas_callback=413604500
+    x70_a1_shape_mirror_test.go:970: X70_OP01_ROUTE_STORE step=01C call_bytes=7763 reads=29 read_bytes=6369 writes=2 written_bytes=1534 account_reads=18 account_writes=3 storage_units=20292450
+    x70_a1_shape_mirror_test.go:970: X70_C04_RESULTS nonce=1 count=1
+    x70_a1_shape_mirror_test.go:970: X70_OP01_ROUTE_HASH step=01C call_bytes=7763 source_hash_calls=0 metachain_hash_calls=152 metachain_native_hash_calls=149 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:970: X70_C04_FULL_STEP function=DRWARegisterBootstrapIntent data_bytes=7763 elapsed_ns=39171481
+    x70_a1_shape_mirror_test.go:972: X70_OP01_STRONG_01C call_bytes=7763 hash_calls=152 native_hash_calls=149 hash_input_bytes=76909 hash_max_input_bytes=7933 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:976: X70_C04_MIRROR_01C call_bytes=7763 payer=e77dae9ec2cfdc992deca3e7b77b37c2040328e2add52a4195e03f95d12c0fdc pre_balance=6953604500000000000 pre_nonce=1 booked_balance=6353604500000000000 post_balance=6590910000000000000 post_nonce=2 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=351000000000000000 meta_accumulator_before=440404800000000000 meta_accumulator_after=791404800000000000 refund_gas_callback=237305500
+    x70_a1_shape_mirror_test.go:1022: X70_OP01_TARIFF_ONE_LESS step=01D gas_limit=579376999 root_unchanged=true refusal_seen=true
+--- PASS: TestX56UExactShapeUnderfundedRefuses (0.76s)
+    --- PASS: TestX56UExactShapeUnderfundedRefuses/A (0.11s)
+    --- PASS: TestX56UExactShapeUnderfundedRefuses/B (0.16s)
+    --- PASS: TestX56UExactShapeUnderfundedRefuses/C (0.21s)
+    --- PASS: TestX56UExactShapeUnderfundedRefuses/D (0.28s)
+=== RUN   TestX70A1FinalShapeFourStepR2
+=== RUN   TestX70A1FinalShapeFourStepR2/through01
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_STORE step=01A call_bytes=4589 reads=55 read_bytes=8410 writes=5 written_bytes=1596 account_reads=36 account_writes=3 storage_units=23976500
+    x70_a1_shape_mirror_test.go:745: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_HASH step=01A call_bytes=4589 source_hash_calls=0 metachain_hash_calls=74 metachain_native_hash_calls=71 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:745: X70_C04_FULL_STEP function=DRWAEnrolProgrammeAuthorities data_bytes=4589 elapsed_ns=21961345
+    x70_a1_shape_mirror_test.go:747: X70_OP01_STRONG_01A call_bytes=4589 hash_calls=74 native_hash_calls=71 hash_input_bytes=36350 hash_max_input_bytes=4757 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:749: X70_C04_MIRROR_01A typed_error=<nil>
+    x70_a1_shape_mirror_test.go:752: X70_C04_MIRROR_01A g6_bytes=936 call_bytes=4589 payer=328b8a0e861c737dbf5f054c698127315cbb432bcfa7bae3d16507199c999d2d pre_balance=630000000000000000 pre_nonce=0 booked_balance=30000000000000000 post_balance=367661700000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=255404800000000000 meta_accumulator_before=0 meta_accumulator_after=255404800000000000 refund_gas_callback=337661700
+=== RUN   TestX70A1FinalShapeFourStepR2/through02
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_STORE step=01A call_bytes=4589 reads=55 read_bytes=8410 writes=5 written_bytes=1596 account_reads=36 account_writes=3 storage_units=23976500
+    x70_a1_shape_mirror_test.go:745: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_HASH step=01A call_bytes=4589 source_hash_calls=0 metachain_hash_calls=74 metachain_native_hash_calls=71 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:745: X70_C04_FULL_STEP function=DRWAEnrolProgrammeAuthorities data_bytes=4589 elapsed_ns=22034855
+    x70_a1_shape_mirror_test.go:747: X70_OP01_STRONG_01A call_bytes=4589 hash_calls=74 native_hash_calls=71 hash_input_bytes=36350 hash_max_input_bytes=4757 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:749: X70_C04_MIRROR_01A typed_error=<nil>
+    x70_a1_shape_mirror_test.go:752: X70_C04_MIRROR_01A g6_bytes=936 call_bytes=4589 payer=2b48108e9e84abe01c78de85ac061541219fab5a9de91c098461f986395dee29 pre_balance=630000000000000000 pre_nonce=0 booked_balance=30000000000000000 post_balance=367661700000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=255404800000000000 meta_accumulator_before=0 meta_accumulator_after=255404800000000000 refund_gas_callback=337661700
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_STORE step=01B call_bytes=947 reads=55 read_bytes=10303 writes=3 written_bytes=455 account_reads=40 account_writes=3 storage_units=11320150
+    x70_a1_shape_mirror_test.go:848: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_HASH step=01B call_bytes=947 source_hash_calls=0 metachain_hash_calls=110 metachain_native_hash_calls=107 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:848: X70_C04_FULL_STEP function=DRWAAdmitIssuer data_bytes=947 elapsed_ns=11329462
+    x70_a1_shape_mirror_test.go:850: X70_OP01_STRONG_01B call_bytes=947 hash_calls=110 native_hash_calls=107 hash_input_bytes=19314 hash_max_input_bytes=1115 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:852: X70_C04_MIRROR_01B typed_error=<nil>
+    x70_a1_shape_mirror_test.go:855: X70_C04_MIRROR_01B call_bytes=947 payer=a76d248b75b430618f3e72b985cba82801ac062d91c77df6f9c3b4f0987dc3b1 pre_balance=7140000000000000000 pre_nonce=0 booked_balance=6540000000000000000 post_balance=6953529500000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=185000000000000000 meta_accumulator_before=255404800000000000 meta_accumulator_after=440404800000000000 refund_gas_callback=413529500
+=== RUN   TestX70A1FinalShapeFourStepR2/through03
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_STORE step=01A call_bytes=4589 reads=55 read_bytes=8410 writes=5 written_bytes=1596 account_reads=36 account_writes=3 storage_units=23976500
+    x70_a1_shape_mirror_test.go:745: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_HASH step=01A call_bytes=4589 source_hash_calls=0 metachain_hash_calls=74 metachain_native_hash_calls=71 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:745: X70_C04_FULL_STEP function=DRWAEnrolProgrammeAuthorities data_bytes=4589 elapsed_ns=23188539
+    x70_a1_shape_mirror_test.go:747: X70_OP01_STRONG_01A call_bytes=4589 hash_calls=74 native_hash_calls=71 hash_input_bytes=36350 hash_max_input_bytes=4757 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:749: X70_C04_MIRROR_01A typed_error=<nil>
+    x70_a1_shape_mirror_test.go:752: X70_C04_MIRROR_01A g6_bytes=936 call_bytes=4589 payer=d1a64da9c5bd24a62802ff4fce8c712182a9f72bb7eb90075a3f55f02b75a95f pre_balance=630000000000000000 pre_nonce=0 booked_balance=30000000000000000 post_balance=367661700000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=255404800000000000 meta_accumulator_before=0 meta_accumulator_after=255404800000000000 refund_gas_callback=337661700
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_STORE step=01B call_bytes=947 reads=55 read_bytes=10303 writes=3 written_bytes=455 account_reads=40 account_writes=3 storage_units=11320150
+    x70_a1_shape_mirror_test.go:848: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_HASH step=01B call_bytes=947 source_hash_calls=0 metachain_hash_calls=110 metachain_native_hash_calls=107 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:848: X70_C04_FULL_STEP function=DRWAAdmitIssuer data_bytes=947 elapsed_ns=11674915
+    x70_a1_shape_mirror_test.go:850: X70_OP01_STRONG_01B call_bytes=947 hash_calls=110 native_hash_calls=107 hash_input_bytes=19314 hash_max_input_bytes=1115 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:852: X70_C04_MIRROR_01B typed_error=<nil>
+    x70_a1_shape_mirror_test.go:855: X70_C04_MIRROR_01B call_bytes=947 payer=effbbe67432fea56fb0126ee6dbafec8dc05508cfe9f0187c75a6c4a4c2e7539 pre_balance=7140000000000000000 pre_nonce=0 booked_balance=6540000000000000000 post_balance=6953529500000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=185000000000000000 meta_accumulator_before=255404800000000000 meta_accumulator_after=440404800000000000 refund_gas_callback=413529500
+    x70_a1_shape_mirror_test.go:970: X70_OP01_ROUTE_STORE step=01C call_bytes=12891 reads=29 read_bytes=6434 writes=2 written_bytes=4093 account_reads=18 account_writes=3 storage_units=48444700
+    x70_a1_shape_mirror_test.go:970: X70_C04_RESULTS nonce=1 count=1
+    x70_a1_shape_mirror_test.go:970: X70_OP01_ROUTE_HASH step=01C call_bytes=12891 source_hash_calls=0 metachain_hash_calls=182 metachain_native_hash_calls=179 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:970: X70_C04_FULL_STEP function=DRWARegisterBootstrapIntent data_bytes=12891 elapsed_ns=72536015
+    x70_a1_shape_mirror_test.go:972: X70_OP01_STRONG_01C call_bytes=12891 hash_calls=182 native_hash_calls=179 hash_input_bytes=139398 hash_max_input_bytes=13061 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:976: X70_C04_MIRROR_01C call_bytes=12891 payer=effbbe67432fea56fb0126ee6dbafec8dc05508cfe9f0187c75a6c4a4c2e7539 pre_balance=6953529500000000000 pre_nonce=1 booked_balance=6353529500000000000 post_balance=6583143000000000000 post_nonce=2 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=351000000000000000 meta_accumulator_before=440404800000000000 meta_accumulator_after=791404800000000000 refund_gas_callback=229613500
+=== RUN   TestX70A1FinalShapeFourStepR2/through04
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_STORE step=01A call_bytes=4589 reads=55 read_bytes=8410 writes=5 written_bytes=1596 account_reads=36 account_writes=3 storage_units=23976500
+    x70_a1_shape_mirror_test.go:745: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_HASH step=01A call_bytes=4589 source_hash_calls=0 metachain_hash_calls=74 metachain_native_hash_calls=71 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:745: X70_C04_FULL_STEP function=DRWAEnrolProgrammeAuthorities data_bytes=4589 elapsed_ns=21945294
+    x70_a1_shape_mirror_test.go:747: X70_OP01_STRONG_01A call_bytes=4589 hash_calls=74 native_hash_calls=71 hash_input_bytes=36350 hash_max_input_bytes=4757 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:749: X70_C04_MIRROR_01A typed_error=<nil>
+    x70_a1_shape_mirror_test.go:752: X70_C04_MIRROR_01A g6_bytes=936 call_bytes=4589 payer=1c385c1fe408d47d90935bc258e147ca42e5c2239bc2a1ab1b0652ac6a501e9b pre_balance=630000000000000000 pre_nonce=0 booked_balance=30000000000000000 post_balance=367661700000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=255404800000000000 meta_accumulator_before=0 meta_accumulator_after=255404800000000000 refund_gas_callback=337661700
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_STORE step=01B call_bytes=947 reads=55 read_bytes=10303 writes=3 written_bytes=455 account_reads=40 account_writes=3 storage_units=11320150
+    x70_a1_shape_mirror_test.go:848: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_HASH step=01B call_bytes=947 source_hash_calls=0 metachain_hash_calls=110 metachain_native_hash_calls=107 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:848: X70_C04_FULL_STEP function=DRWAAdmitIssuer data_bytes=947 elapsed_ns=11487693
+    x70_a1_shape_mirror_test.go:850: X70_OP01_STRONG_01B call_bytes=947 hash_calls=110 native_hash_calls=107 hash_input_bytes=19314 hash_max_input_bytes=1115 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:852: X70_C04_MIRROR_01B typed_error=<nil>
+    x70_a1_shape_mirror_test.go:855: X70_C04_MIRROR_01B call_bytes=947 payer=ed4145ed0d26c7fa05d8a72728b898bd5a5ab541a8e899c7e04360bdfd952185 pre_balance=7140000000000000000 pre_nonce=0 booked_balance=6540000000000000000 post_balance=6953529500000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=185000000000000000 meta_accumulator_before=255404800000000000 meta_accumulator_after=440404800000000000 refund_gas_callback=413529500
+    x70_a1_shape_mirror_test.go:970: X70_OP01_ROUTE_STORE step=01C call_bytes=12891 reads=29 read_bytes=6434 writes=2 written_bytes=4093 account_reads=18 account_writes=3 storage_units=48444700
+    x70_a1_shape_mirror_test.go:970: X70_C04_RESULTS nonce=1 count=1
+    x70_a1_shape_mirror_test.go:970: X70_OP01_ROUTE_HASH step=01C call_bytes=12891 source_hash_calls=0 metachain_hash_calls=182 metachain_native_hash_calls=179 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:970: X70_C04_FULL_STEP function=DRWARegisterBootstrapIntent data_bytes=12891 elapsed_ns=71559128
+    x70_a1_shape_mirror_test.go:972: X70_OP01_STRONG_01C call_bytes=12891 hash_calls=182 native_hash_calls=179 hash_input_bytes=139398 hash_max_input_bytes=13061 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:976: X70_C04_MIRROR_01C call_bytes=12891 payer=ed4145ed0d26c7fa05d8a72728b898bd5a5ab541a8e899c7e04360bdfd952185 pre_balance=6953529500000000000 pre_nonce=1 booked_balance=6353529500000000000 post_balance=6583143000000000000 post_nonce=2 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=351000000000000000 meta_accumulator_before=440404800000000000 meta_accumulator_after=791404800000000000 refund_gas_callback=229613500
+    x70_a1_shape_mirror_test.go:1026: X70_OP01_ROUTE_STORE step=01D call_bytes=6238 reads=136 read_bytes=82693 writes=19 written_bytes=11133 account_reads=76 account_writes=13 storage_units=142097650
+    x70_a1_shape_mirror_test.go:1026: X70_C04_RESULTS nonce=2 count=4
+    x70_a1_shape_mirror_test.go:1026: X70_OP01_ROUTE_HASH step=01D call_bytes=6238 source_hash_calls=0 metachain_hash_calls=559 metachain_native_hash_calls=556 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:1026: X70_C04_FULL_STEP function=DRWARegisterToken data_bytes=6238 elapsed_ns=199632127
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_STRONG_01D call_bytes=6238 hash_calls=559 native_hash_calls=556 hash_input_bytes=300416 hash_max_input_bytes=6415 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=132 site=github.com/multiversx/mx-chain-go/process/drwa.(*authorityBodyCodec).decode
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=84 site=github.com/multiversx/mx-chain-go/process/drwa.scopedAdmissionTime
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=76 site=github.com/multiversx/mx-chain-go/process/drwa.withHeaderTime
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=72 site=github.com/multiversx/mx-chain-go/process/drwa.(*registrationRecords).identity
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=40 site=github.com/multiversx/mx-chain-go/process/drwa.(*scopedAdmissionRecords).digest
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=32 site=github.com/multiversx/mx-chain-go/process/drwa.(*registrationApprovalCodec).hash
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=28 site=github.com/multiversx/mx-chain-go/process/drwa.(*registrationRecords).creationProperties.func1
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=16 site=github.com/multiversx/mx-chain-go/process/drwa.(*registrationCallVerifier).VerifyRegistration
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=15 site=github.com/multiversx/mx-chain-go/process/drwa.(*registrationNativeLease).check.func1
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=9 site=github.com/multiversx/mx-chain-go/process/drwa.bootstrapReadinessTransition.func1
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=8 site=github.com/multiversx/mx-chain-go/process/drwa.scopedAdmissionLease
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=7 site=github.com/multiversx/mx-chain-go/process/drwa.(*registrationRecords).creationProperties
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=5 site=github.com/multiversx/mx-chain-go/process/drwa.(*FinalityImport).executingBlock
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=4 site=github.com/multiversx/mx-chain-go/process/drwa.(*convergenceRecords).value
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=4 site=github.com/multiversx/mx-chain-go/process/drwa.(*registrationCandidate).WithDRWANativeCall.func1.1
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=3 site=github.com/multiversx/mx-chain-go/process/drwa.bootstrapDependencyCommitment
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=3 site=github.com/multiversx/mx-chain-go/process/drwa.LocalDependencyCommitment
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=3 site=github.com/multiversx/mx-chain-go/process/drwa.(*convergenceRecords).encode
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=2 site=github.com/multiversx/mx-chain-go/process/drwa.(*CarrierFunding).priceIdentity
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=2 site=github.com/multiversx/mx-chain-go/process/drwa.(*ConvergenceHost).identity
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=2 site=github.com/multiversx/mx-chain-go/process/drwa.(*ConvergenceHost).admissionPlan
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=2 site=github.com/multiversx/mx-chain-go/process/drwa.(*CarrierFunding).binding
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=2 site=github.com/multiversx/mx-chain-go/process/drwa.(*registrationCandidate).WithDRWANativeCall
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=2 site=github.com/multiversx/mx-chain-go/process/drwa.(*RegistrationAdmission).authenticatedCreationDigest
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=1 site=github.com/multiversx/mx-chain-go/process/drwa.(*RegistrationAdmission).bindCreationGuard.func1
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=1 site=github.com/multiversx/mx-chain-go/process/drwa.(*RegistrationAdmission).checkAuthenticatedCreation
+    x70_a1_shape_mirror_test.go:1028: X70_OP01_HASH_SITE step=01D calls=1 site=github.com/multiversx/mx-chain-go/process/drwa.(*RegistrationIntentOwner).registerTokenForCommittedCreation.func1
+    x70_a1_shape_mirror_test.go:1032: X70_C04_MIRROR_01D call_bytes=6238 payer=ed4145ed0d26c7fa05d8a72728b898bd5a5ab541a8e899c7e04360bdfd952185 pre_balance=6583143000000000000 pre_nonce=2 booked_balance=983143000000000000 post_balance=1003736000000000000 post_nonce=3 source_fee=0 gas_limit=600000000 gas_price=1000000000 issue_value=5000000000000000000 meta_fee=551389200000000000 meta_accumulator_before=791404800000000000 meta_accumulator_after=1342794000000000000 refund_gas_callback=20593000
+--- PASS: TestX70A1FinalShapeFourStepR2 (1.00s)
+    --- PASS: TestX70A1FinalShapeFourStepR2/through01 (0.14s)
+    --- PASS: TestX70A1FinalShapeFourStepR2/through02 (0.16s)
+    --- PASS: TestX70A1FinalShapeFourStepR2/through03 (0.25s)
+    --- PASS: TestX70A1FinalShapeFourStepR2/through04 (0.45s)
+=== RUN   TestX70A1FinalShapeUnderfundedRefuses
+=== RUN   TestX70A1FinalShapeUnderfundedRefuses/step01
+    x70_a1_shape_mirror_test.go:741: X70_OP01_TARIFF_ONE_LESS step=01A gas_limit=262338299 root_unchanged=true refusal_seen=true
+=== RUN   TestX70A1FinalShapeUnderfundedRefuses/step02
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_STORE step=01A call_bytes=4589 reads=55 read_bytes=8410 writes=5 written_bytes=1596 account_reads=36 account_writes=3 storage_units=23976500
+    x70_a1_shape_mirror_test.go:745: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_HASH step=01A call_bytes=4589 source_hash_calls=0 metachain_hash_calls=74 metachain_native_hash_calls=71 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:745: X70_C04_FULL_STEP function=DRWAEnrolProgrammeAuthorities data_bytes=4589 elapsed_ns=23487689
+    x70_a1_shape_mirror_test.go:747: X70_OP01_STRONG_01A call_bytes=4589 hash_calls=74 native_hash_calls=71 hash_input_bytes=36350 hash_max_input_bytes=4757 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:749: X70_C04_MIRROR_01A typed_error=<nil>
+    x70_a1_shape_mirror_test.go:752: X70_C04_MIRROR_01A g6_bytes=936 call_bytes=4589 payer=2152ca7d6127450057a406ce54e90b233a3a756306411e2bc2e5d94b34cdd2bb pre_balance=630000000000000000 pre_nonce=0 booked_balance=30000000000000000 post_balance=367661700000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=255404800000000000 meta_accumulator_before=0 meta_accumulator_after=255404800000000000 refund_gas_callback=337661700
+    x70_a1_shape_mirror_test.go:844: X70_OP01_TARIFF_ONE_LESS step=01B gas_limit=186470499 root_unchanged=true refusal_seen=true
+=== RUN   TestX70A1FinalShapeUnderfundedRefuses/step03
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_STORE step=01A call_bytes=4589 reads=55 read_bytes=8410 writes=5 written_bytes=1596 account_reads=36 account_writes=3 storage_units=23976500
+    x70_a1_shape_mirror_test.go:745: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_HASH step=01A call_bytes=4589 source_hash_calls=0 metachain_hash_calls=74 metachain_native_hash_calls=71 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:745: X70_C04_FULL_STEP function=DRWAEnrolProgrammeAuthorities data_bytes=4589 elapsed_ns=23033995
+    x70_a1_shape_mirror_test.go:747: X70_OP01_STRONG_01A call_bytes=4589 hash_calls=74 native_hash_calls=71 hash_input_bytes=36350 hash_max_input_bytes=4757 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:749: X70_C04_MIRROR_01A typed_error=<nil>
+    x70_a1_shape_mirror_test.go:752: X70_C04_MIRROR_01A g6_bytes=936 call_bytes=4589 payer=b88d15a196535c70c7ff02e1d2e9438f207ec84c411ece3d0891cb7369f82c07 pre_balance=630000000000000000 pre_nonce=0 booked_balance=30000000000000000 post_balance=367661700000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=255404800000000000 meta_accumulator_before=0 meta_accumulator_after=255404800000000000 refund_gas_callback=337661700
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_STORE step=01B call_bytes=947 reads=55 read_bytes=10303 writes=3 written_bytes=455 account_reads=40 account_writes=3 storage_units=11320150
+    x70_a1_shape_mirror_test.go:848: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_HASH step=01B call_bytes=947 source_hash_calls=0 metachain_hash_calls=110 metachain_native_hash_calls=107 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:848: X70_C04_FULL_STEP function=DRWAAdmitIssuer data_bytes=947 elapsed_ns=12450756
+    x70_a1_shape_mirror_test.go:850: X70_OP01_STRONG_01B call_bytes=947 hash_calls=110 native_hash_calls=107 hash_input_bytes=19314 hash_max_input_bytes=1115 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:852: X70_C04_MIRROR_01B typed_error=<nil>
+    x70_a1_shape_mirror_test.go:855: X70_C04_MIRROR_01B call_bytes=947 payer=cba54d325b47fb51c2d84a65a23c175cc01c2361ca2ba4e8465f0179ca20645f pre_balance=7140000000000000000 pre_nonce=0 booked_balance=6540000000000000000 post_balance=6953529500000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=185000000000000000 meta_accumulator_before=255404800000000000 meta_accumulator_after=440404800000000000 refund_gas_callback=413529500
+    x70_a1_shape_mirror_test.go:966: X70_OP01_TARIFF_ONE_LESS step=01C gas_limit=370386499 root_unchanged=true refusal_seen=true
+=== RUN   TestX70A1FinalShapeUnderfundedRefuses/step04
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_STORE step=01A call_bytes=4589 reads=55 read_bytes=8410 writes=5 written_bytes=1596 account_reads=36 account_writes=3 storage_units=23976500
+    x70_a1_shape_mirror_test.go:745: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:745: X70_OP01_ROUTE_HASH step=01A call_bytes=4589 source_hash_calls=0 metachain_hash_calls=74 metachain_native_hash_calls=71 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:745: X70_C04_FULL_STEP function=DRWAEnrolProgrammeAuthorities data_bytes=4589 elapsed_ns=22004915
+    x70_a1_shape_mirror_test.go:747: X70_OP01_STRONG_01A call_bytes=4589 hash_calls=74 native_hash_calls=71 hash_input_bytes=36350 hash_max_input_bytes=4757 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:749: X70_C04_MIRROR_01A typed_error=<nil>
+    x70_a1_shape_mirror_test.go:752: X70_C04_MIRROR_01A g6_bytes=936 call_bytes=4589 payer=1f816076dcc3bbd7b9c4a6bed7753206040f83ced207261e53d127ad6e6564bb pre_balance=630000000000000000 pre_nonce=0 booked_balance=30000000000000000 post_balance=367661700000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=255404800000000000 meta_accumulator_before=0 meta_accumulator_after=255404800000000000 refund_gas_callback=337661700
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_STORE step=01B call_bytes=947 reads=55 read_bytes=10303 writes=3 written_bytes=455 account_reads=40 account_writes=3 storage_units=11320150
+    x70_a1_shape_mirror_test.go:848: X70_C04_RESULTS nonce=0 count=1
+    x70_a1_shape_mirror_test.go:848: X70_OP01_ROUTE_HASH step=01B call_bytes=947 source_hash_calls=0 metachain_hash_calls=110 metachain_native_hash_calls=107 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:848: X70_C04_FULL_STEP function=DRWAAdmitIssuer data_bytes=947 elapsed_ns=11501885
+    x70_a1_shape_mirror_test.go:850: X70_OP01_STRONG_01B call_bytes=947 hash_calls=110 native_hash_calls=107 hash_input_bytes=19314 hash_max_input_bytes=1115 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:852: X70_C04_MIRROR_01B typed_error=<nil>
+    x70_a1_shape_mirror_test.go:855: X70_C04_MIRROR_01B call_bytes=947 payer=983eef3aa6de51348dc0141351b5e2df6bd5d65038afa2ab37a00080001207f1 pre_balance=7140000000000000000 pre_nonce=0 booked_balance=6540000000000000000 post_balance=6953529500000000000 post_nonce=1 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=185000000000000000 meta_accumulator_before=255404800000000000 meta_accumulator_after=440404800000000000 refund_gas_callback=413529500
+    x70_a1_shape_mirror_test.go:970: X70_OP01_ROUTE_STORE step=01C call_bytes=12891 reads=29 read_bytes=6434 writes=2 written_bytes=4093 account_reads=18 account_writes=3 storage_units=48444700
+    x70_a1_shape_mirror_test.go:970: X70_C04_RESULTS nonce=1 count=1
+    x70_a1_shape_mirror_test.go:970: X70_OP01_ROUTE_HASH step=01C call_bytes=12891 source_hash_calls=0 metachain_hash_calls=182 metachain_native_hash_calls=179 metachain_other_hash_calls=3 callback_hash_calls=0 callback_native_hash_calls=0
+    x70_a1_shape_mirror_test.go:970: X70_C04_FULL_STEP function=DRWARegisterBootstrapIntent data_bytes=12891 elapsed_ns=73919905
+    x70_a1_shape_mirror_test.go:972: X70_OP01_STRONG_01C call_bytes=12891 hash_calls=182 native_hash_calls=179 hash_input_bytes=139398 hash_max_input_bytes=13061 gas_limit=600000000
+    x70_a1_shape_mirror_test.go:976: X70_C04_MIRROR_01C call_bytes=12891 payer=983eef3aa6de51348dc0141351b5e2df6bd5d65038afa2ab37a00080001207f1 pre_balance=6953529500000000000 pre_nonce=1 booked_balance=6353529500000000000 post_balance=6583143000000000000 post_nonce=2 source_fee=0 gas_limit=600000000 gas_price=1000000000 meta_fee=351000000000000000 meta_accumulator_before=440404800000000000 meta_accumulator_after=791404800000000000 refund_gas_callback=229613500
+    x70_a1_shape_mirror_test.go:1022: X70_OP01_TARIFF_ONE_LESS step=01D gas_limit=579406999 root_unchanged=true refusal_seen=true
+--- PASS: TestX70A1FinalShapeUnderfundedRefuses (0.88s)
+    --- PASS: TestX70A1FinalShapeUnderfundedRefuses/step01 (0.11s)
+    --- PASS: TestX70A1FinalShapeUnderfundedRefuses/step02 (0.16s)
+    --- PASS: TestX70A1FinalShapeUnderfundedRefuses/step03 (0.26s)
+    --- PASS: TestX70A1FinalShapeUnderfundedRefuses/step04 (0.34s)
+PASS
+ok  	github.com/multiversx/mx-chain-go/factory/processing	4.635s

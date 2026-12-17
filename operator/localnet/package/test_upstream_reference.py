@@ -9,6 +9,7 @@ from unittest.mock import patch
 import sys
 import subprocess
 import time
+from test_public_receipts import fixture_receipts, READERS, OUTPUTS
 
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE/'lifecycle'))
@@ -21,6 +22,170 @@ ref=importlib.util.module_from_spec(spec);spec.loader.exec_module(ref)
 
 
 class ReferenceTests(unittest.TestCase):
+    def test_reference_storage_width_matches_selected_ordinary_configuration(self):
+        source = ('[StoragePruning]\n    NumEpochsToKeep = 4\n'
+                  '    NumActivePersisters = 3\n'
+                  '    AssumedPeersNumActivePersisters = 3\n')
+        expected = source.replace('Persisters = 3', 'Persisters = 4')
+        self.assertEqual(ref.matched_storage_width(source), expected)
+        for invalid in (source.replace('NumActivePersisters = 3', 'NumActivePersisters = 2'),
+                        source + '    NumActivePersisters = 3\n'):
+            with self.assertRaisesRegex(ValueError, 'reference storage width'):
+                ref.matched_storage_width(invalid)
+
+    def test_candidate_qualified_operator_is_in_exact_sealed_roster(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            operator = root / 'operator'
+            operator.mkdir()
+            frozen = ('README.md', 'launch_startup_view.py', 'sdk_read_l8.cjs')
+            for name in (*frozen, 'sp218_launch.py', 'sp218_qualified_launch_startup_view.py'):
+                (operator / name).write_text(name)
+            selected = operator / 'sp218_qualified_launch_startup_view.py'
+            man = {'frozen_operator': {'members': {name: ref.record(operator / name)
+                                                  for name in frozen}},
+                   'sp218_qualified_operator': ref.record(selected)}
+            ref.verify_candidate_operator(root, man)
+            extra = operator / 'unsealed.py'
+            extra.write_text('unsealed')
+            with self.assertRaisesRegex(ValueError, 'operator member roster differs'):
+                ref.verify_candidate_operator(root, man)
+            extra.unlink()
+            selected.write_text('changed')
+            with self.assertRaisesRegex(ValueError, 'qualified operator differs'):
+                ref.verify_candidate_operator(root, man)
+
+    def test_both_arms_require_same_genesis_minus_sixty_launch_second(self):
+        candidate={'clock':{'genesis_start':1000,'operator_window':[760,985]}}
+        reference=copy.deepcopy(candidate)
+        self.assertEqual(ref.selected_pair_launch_at(candidate,reference,940),940)
+        for now in (760,939,941,1000):
+            with self.subTest(now=now),self.assertRaisesRegex(ValueError,'genesis minus 60'):
+                ref.selected_pair_launch_at(candidate,reference,now)
+        reference['clock']['genesis_start']=1001
+        with self.assertRaisesRegex(ValueError,'genesis minus 60'):
+            ref.selected_pair_launch_at(candidate,reference,940)
+
+    def test_pair_requires_existing_actual_clock_stage_completion(self):
+        with patch.object(ref.subprocess,'run') as run:
+            ref.require_pair_staged_completion(Path('/selected/candidate'))
+        args=run.call_args.args[0]
+        self.assertEqual(args[1:4],['-I','-B',str(ref.HERE/'staged-window.py')])
+        self.assertEqual(args[4:],['require-complete','/selected/candidate'])
+        self.assertTrue(run.call_args.kwargs['check'])
+
+    def test_pair_prelaunch_requires_reviewed_checker_before_execution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);work=root/'work';work.mkdir()
+            with patch.dict('os.environ',{},clear=True),self.assertRaisesRegex(ValueError,'prelaunch'):
+                ref.require_pair_prelaunch(root/'reference',root/'candidate','a'*64,'b'*64,
+                                           {'loader_receipt_sha256':'c'*64,'recipe_sha256':'d'*64},work)
+            checker=root/'checker.py';checker.write_text('reviewed test-only checker')
+            lock=root/'SOURCE_LOCK.json';lock.write_text(json.dumps({
+                'prelaunch_checker_sha256':hashlib.sha256(checker.read_bytes()).hexdigest()}))
+            lock_sha=hashlib.sha256(lock.read_bytes()).hexdigest()
+            result={'status':'IDENTITY_ONLY_ADMISSIONS_AND_OWNER_GRANT_STILL_REQUIRED',
+                    'case':'disabled.unmarked.ac-supply','source_lock_sha256':lock_sha,
+                    'reference_manifest_sha256':'a'*64,'candidate_manifest_sha256':'b'*64,
+                    'candidate_loader_receipt_sha256':'c'*64,'receipt_expectation_sha256':'d'*64}
+            env={'RWA_SP218_PRELAUNCH_CHECK':str(checker),'RWA_SP218_SOURCE_LOCK':str(lock),
+                 'RWA_SP218_SOURCE_LOCK_SHA256':lock_sha,'RWA_SP218_CASE_ID':result['case']}
+            def offline_checker(argv,**_):
+                Path(argv[6]).write_text(json.dumps(result))
+            with patch.dict('os.environ',env),patch.object(ref.subprocess,'run',side_effect=offline_checker) as run:
+                self.assertEqual(ref.require_pair_prelaunch(root/'reference',root/'candidate',
+                    'a'*64,'b'*64,{'loader_receipt_sha256':'c'*64,'recipe_sha256':'d'*64},work),result)
+                self.assertEqual(run.call_count,1)
+                result['receipt_expectation_sha256']='e'*64
+                with self.assertRaisesRegex(ValueError,'prelaunch identity differs'):
+                    ref.require_pair_prelaunch(root/'reference',root/'candidate',
+                        'a'*64,'b'*64,{'loader_receipt_sha256':'c'*64,'recipe_sha256':'d'*64},work)
+
+    def test_pair_loader_receipt_requires_exact_fields_and_build_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            receipt={'schema':'drwa-public-loader-receipt-v1','completed_unix':120,
+                     'e05':[{'role':'synthetic'}], 'manifest_sha256':'a'*64}
+            path=root/'public-loader-receipt.json'
+            path.write_text(json.dumps(receipt))
+            expected={k:v for k,v in receipt.items() if k!='completed_unix'}
+            actual=ref.bind_pair_loader_receipt(root,expected,100,130)
+            self.assertEqual(actual['completed_unix'],120)
+            self.assertEqual(actual['sha256'],hashlib.sha256(path.read_bytes()).hexdigest())
+            for changed in ({**receipt,'manifest_sha256':'b'*64},
+                            {**receipt,'completed_unix':99},
+                            {**receipt,'completed_unix':131},
+                            {**receipt,'unexpected':'x'}):
+                path.write_text(json.dumps(changed))
+                with self.assertRaises(ValueError):
+                    ref.bind_pair_loader_receipt(root,expected,100,130)
+
+    def test_pair_receipt_binding_checks_native_guard_and_records_exact_hash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);package=root/'package';package.mkdir()
+            members={name:{'sha256':hashlib.sha256(name.encode()).hexdigest(),'bytes':len(name)}
+                     for name in set(READERS)|set(OUTPUTS)|{'filegen/filegen','node/config/drwa.toml'}}
+            manifest={'package_root':str(package),'members':members,
+                      'node':{'commit':'1'*40,'tree':'2'*40},
+                      'frozen_operator':{'canonical_deploy_commit':'3'*40},
+                      'native_package_identity':{'sha256':'4'*64},
+                      'gas_schedule':{'active_file':str(package/'node/config/gasSchedules/gasScheduleV9.toml')},
+                      'roles':[{'id':'validator0'},{'id':'observer0'}],
+                      'overlay_sha256':members['node/config/drwa.toml']['sha256']}
+            (root/'manifest.json').write_text(json.dumps(manifest))
+            manifest_sha,receipt=fixture_receipts(root,manifest)
+            receipt_sha=hashlib.sha256((root/'public-loader-receipt.json').read_bytes()).hexdigest()
+            spec={'schema':'sp218-pair-loader-receipt-v1',
+                  'candidate_manifest_sha256':manifest_sha,
+                  'candidate_package_sha256':'4'*64,
+                  'build_started_unix':1,'build_finished_unix':1,
+                  'expected_fields':{k:v for k,v in receipt.items() if k!='completed_unix'},
+                  'actual_loader_receipt_sha256':receipt_sha}
+            recipe=root/'recipe.json';recipe.write_text(json.dumps(spec))
+            work=root/'work';work.mkdir()
+            env={'RWA_SP218_RECEIPT_EXPECTED':str(recipe),
+                 'RWA_SP218_RECEIPT_EXPECTED_SHA256':hashlib.sha256(recipe.read_bytes()).hexdigest()}
+            with patch.dict('os.environ',env):
+                binding=ref.pair_receipt_binding(root,manifest,manifest_sha,work)
+                self.assertEqual(binding['loader_receipt_sha256'],receipt_sha)
+                self.assertEqual(json.loads((work/'LOADER_RECEIPT_BINDING.json').read_text()),binding)
+                (root/'public-loader-receipt.json').write_text(json.dumps({**receipt,'completed_unix':2}))
+                with self.assertRaisesRegex(ValueError,'build window'):
+                    ref.pair_receipt_binding(root,manifest,manifest_sha,work)
+            with patch.dict('os.environ',{},clear=True),self.assertRaises(ValueError):
+                ref.pair_receipt_binding(root,manifest,manifest_sha,work)
+
+    def test_pair_barrier_waits_for_complete_row_and_refuses_advance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'OBSERVATIONS.jsonl'
+            first={'kind':'sp218-funding','segment':'fixture'}
+            line=ref.json_bytes(first)
+            path.write_bytes(line[:-1])
+            self.assertIsNone(ref.wait_barrier_row(path,0))
+            path.write_bytes(line)
+            records,row,digest=ref.wait_barrier_row(path,0)
+            self.assertEqual(records,[first])
+            self.assertEqual(row,first)
+            self.assertEqual(digest,hashlib.sha256(line).hexdigest())
+            second={'kind':'sp218-observation','id':'A'}
+            path.write_bytes(line+ref.json_bytes(second))
+            with self.assertRaisesRegex(ValueError,'unreleased paired step advanced'):
+                ref.wait_barrier_row(path,0)
+            path.write_bytes(line+ref.json_bytes({'kind':'sp218-segment','status':'FAIL'}))
+            with self.assertRaisesRegex(ValueError,'paired arm refused'):
+                ref.wait_barrier_row(path,0)
+
+    def test_pair_release_refuses_first_unequal_step_and_does_not_write_credit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            rows=[{'kind':'sp218-observation','id':'A','row':{'gas':7}},
+                  {'kind':'sp218-observation','id':'A','row':{'gas':8}}]
+            with self.assertRaisesRegex(ValueError,'paired step differs'):
+                ref.release_equal_step(root,0,rows,lambda row: row['row'])
+            self.assertEqual(list(root.iterdir()),[])
+            ref.release_equal_step(root,0,[rows[0],copy.deepcopy(rows[0])],lambda row: row['row'])
+            self.assertEqual(len(list(root.iterdir())),1)
+
     def test_native_health_requires_twenty_rounds_and_nonces_on_every_shard(self):
         first = {str(shard): {"round": 10, "nonce": 9} for shard in (0, 1, 2, 4294967295)}
         after = {str(shard): {"round": 30, "nonce": 29} for shard in (0, 1, 2, 4294967295)}
@@ -112,7 +277,8 @@ class ReferenceTests(unittest.TestCase):
                 for role in ("observer","validator"):
                     put(where,"node/config/config_"+role+".toml",role_config.encode()+(suffix if where==croot else b""))
                 obs.configure_guardian_delay(where/"node/config")
-            for rel in ('initial-programme.bin','deployment-identity.bin','drwa-synthetic-inputs.json','drwa.toml',
+            for rel in ('initial-programme.bin','deployment-identity.bin','drwa-synthetic-inputs.json',
+                        'drwa-sp218-issuer.json','drwa.toml',
                         'profile.json','drwa-startup-record.json'):
                 put(croot,'node/config/'+rel,b'candidate only')
             put(croot,'node/config/release.json',ref.json_bytes({'native_source':{'proxy':{'commit':ref.PROXY[0],'tree':ref.PROXY[1]}}}))

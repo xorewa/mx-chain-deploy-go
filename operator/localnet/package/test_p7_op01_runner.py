@@ -134,8 +134,10 @@ class FixtureIO:
         if path == "/network/status":
             return {"status": {"erd_highest_final_nonce": index}}
         if path.startswith("/address/"):
-            if path.endswith("/nonce?onFinalBlock=true"):
-                return {"nonce": index + 1, "blockInfo": {
+            if path.endswith("?onFinalBlock=true") and "/address/" in path and "/" not in path.split("/address/", 1)[1].split("?", 1)[0]:
+                return {"account": {"address": path.split("/address/", 1)[1].split("?", 1)[0],
+                                    "nonce": index + 1, "balance": str(1000 - index * 10)},
+                        "blockInfo": {
                         "nonce": index, "hash": f"{index + 100:064x}", "rootHash": "dc" * 32}}
             if path.endswith("/balance?onFinalBlock=true"):
                 return {"balance": str(1000 - index * 10), "blockInfo": {
@@ -299,7 +301,7 @@ class FourStepFixtureTest(unittest.TestCase):
             with self.subTest(refused_step=step), tempfile.TemporaryDirectory() as temp:
                 io = RefusedNative(step)
                 out = Path(temp) / "STEP-01"
-                with self.assertRaisesRegex(ValueError, "native result or original differs"):
+                with self.assertRaisesRegex(ValueError, "native receipt execution status differs"):
                     runner.execute(plan(), {}, io, out)
                 self.assertEqual(len(io.signed), step)
                 self.assertEqual(len(io.posted), step)
@@ -489,7 +491,7 @@ class FourStepFixtureTest(unittest.TestCase):
                 return value
         self.assert_first_step_abort(
             BrokenHeaderIO(),
-            "native final account/proof root differs from receipt committed header root")
+            "native record block state root differs from canonical header")
 
     def test_late_header_root_mismatch_preserves_earlier_steps_and_stops_01d(self):
         class LateBrokenHeaderIO(FixtureIO):
@@ -501,7 +503,7 @@ class FourStepFixtureTest(unittest.TestCase):
         io = LateBrokenHeaderIO()
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / "STEP-01"
-            with self.assertRaisesRegex(ValueError, "native final account/proof root differs"):
+            with self.assertRaisesRegex(ValueError, "native record block state root differs from canonical header"):
                 runner.execute(plan(), {}, io, out)
             self.assertEqual(len(io.signed), 3)
             self.assertEqual(len(io.posted), 3)
@@ -518,7 +520,7 @@ class FourStepFixtureTest(unittest.TestCase):
                 return value
         self.assert_first_step_abort(
             BrokenAccountRootIO(),
-            "native final account/proof root differs from receipt committed header root")
+            "native final account root differs from receipt committed header root")
 
     def test_mutant_foreign_receipt_block_refuses_before_next_signature(self):
         class ForeignBlockIO(FixtureIO):
@@ -530,7 +532,7 @@ class FourStepFixtureTest(unittest.TestCase):
                     value["block"]["hash"] = "ef" * 32
                 return value
         self.assert_first_step_abort(
-            ForeignBlockIO(), "native record block is not receipt committed block")
+            ForeignBlockIO(), "native record block hash differs from receipt")
 
     def test_mutant_invalid_native_proof_refuses_before_next_signature(self):
         class InvalidProofIO(FixtureIO):
@@ -540,7 +542,7 @@ class FourStepFixtureTest(unittest.TestCase):
                     return False
                 return super().verify_account_proof(manifest, role, root, address, proof)
         io = InvalidProofIO()
-        self.assert_first_step_abort(io, "native system record proof or repeated final read differs")
+        self.assert_first_step_abort(io, "native system record account proof verification differs")
         self.assertEqual(io.asserted_root, "cd" * 32)
 
     def test_regressions_kill_three_disabled_finality_guards(self):
@@ -570,28 +572,25 @@ class FourStepFixtureTest(unittest.TestCase):
 
         source = MODULE.read_text()
         mutants = (
-            ("header-root equality",
-             'block.get("stateRootHash") == canonical_root and root == canonical_root,',
-             'True,', WrongHeaderRoot),
-            ("receipt-block binding",
-             'block_hash == committed.get("blockHash") == header.get("hash") and\n'
-             '            nonce == committed.get("blockNonce") == header.get("nonce") and\n'
-             '            block.get("hash") == header.get("hash") and block.get("nonce") == header.get("nonce"),',
-             'True,', ForeignReceiptBlock),
-            ("proof verification",
-             'io.verify_account_proof(manifest, verifier_role, canonical_root, address, p["mainProof"])',
-             'True', UnverifiedRecord),
+            ("header-root equality", (
+                ('block.get("stateRootHash") == canonical_root,', 'True,'),
+                ('root == canonical_root,', 'True,'),
+                ('block.get("stateRootHash") == root,', 'True,'),
+            ), WrongHeaderRoot),
+            ("receipt-block binding", (
+                ('block_hash == committed.get("blockHash"),', 'True,'),
+                ('block_hash == header.get("hash") and block.get("hash") == block_hash,', 'True,'),
+            ), ForeignReceiptBlock),
+            ("proof verification", (
+                ('io.verify_account_proof(manifest, verifier_role, canonical_root, address, p["mainProof"])', 'True'),
+            ), UnverifiedRecord),
         )
-        for label, target, replacement, fixture in mutants:
+        for label, edits, fixture in mutants:
             with self.subTest(mutant=label):
-                self.assertEqual(source.count(target), 1)
-                mutated = source.replace(target, replacement)
-                if label == "header-root equality":
-                    # The merged reader has a second public-root equality at
-                    # the proof gate; disable both guards for this mutant.
-                    extra = 'block.get("stateRootHash") == root and'
-                    self.assertEqual(mutated.count(extra), 1)
-                    mutated = mutated.replace(extra, 'True and')
+                mutated = source
+                for target, replacement in edits:
+                    self.assertEqual(mutated.count(target), 1)
+                    mutated = mutated.replace(target, replacement)
                 namespace = {"__name__": "p7_op01_finality_mutant", "__file__": str(MODULE)}
                 exec(compile(mutated, str(MODULE), "exec"), namespace)
                 io = fixture()

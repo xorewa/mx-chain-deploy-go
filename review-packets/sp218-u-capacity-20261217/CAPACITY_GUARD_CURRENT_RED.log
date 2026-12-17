@@ -1,0 +1,17 @@
+test_enabled_setup_accepts_single_tx_exception_at_epoch_2 (test_prelaunch_check.PrelaunchCheckTest.test_enabled_setup_accepts_single_tx_exception_at_epoch_2) ... ERROR
+
+======================================================================
+ERROR: test_enabled_setup_accepts_single_tx_exception_at_epoch_2 (test_prelaunch_check.PrelaunchCheckTest.test_enabled_setup_accepts_single_tx_exception_at_epoch_2)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<programme>/evidence/f_lanes/x56-sp218-U-20261216/test_prelaunch_check.py", line 89, in test_enabled_setup_accepts_single_tx_exception_at_epoch_2
+    self.assertIsNone(check.native_setup_capacity(self.candidate, {'feature': 'enabled'}))
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<programme>/evidence/f_lanes/x56-sp218-U-20261216/PRELAUNCH_CHECK.py", line 109, in native_setup_capacity
+    raise ValueError('native setup gas exceeds selected epoch-2 metachain capacity')
+ValueError: native setup gas exceeds selected epoch-2 metachain capacity
+
+----------------------------------------------------------------------
+Ran 1 test in 0.001s
+
+FAILED (errors=1)

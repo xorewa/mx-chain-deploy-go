@@ -1,0 +1,92 @@
+{
+  "admission_sha256_by_arm": null,
+  "candidate_node_elf_sha256": "90b57cfdde4f2e1db7d4b29118e5407e00c9fc9d4a2b1453bc78122044acdaa5",
+  "case_matrix_sha256": "45525bfe4e34170ccf739d4c6a296f898952f65415852cc5d28efae62214b3e9",
+  "collector_profile_sha256_by_arm": {
+    "candidate": "0ceb7d106e2829b4fed4626dcc49a9f9b5a4c0c6c74c3b02389effd96a7ffcca",
+    "reference": "439df844186f370330fefdb0f9f3543c8c09b1621ce619e926cfeaecdc8c99da"
+  },
+  "collector_profile_status": "STATIC_ELF_ONLY_REGENERATED_FROM_JIT_REFERENCE_NO_LIVE_RETURN",
+  "deploy_pushed_base": {
+    "commit": "c396fda1049852ff09fdaf807cbeefbbdfa79d35",
+    "tree": "7389d06e759c5981a481a5ac80509eee67159f4a"
+  },
+  "deploy_runner_candidate": {
+    "commit": "180d399e2050fa554949093d84bf3e0e16d4d338",
+    "pushed": false,
+    "signature": "G",
+    "tree": "d37138ec16020456699477f99f730ba44055045c"
+  },
+  "deploy_runner_member_sha256": {
+    "operator/localnet/package/lifecycle/build-ordinary-runner.sh": "14b3630201a67f0c20bdb79980e1e0193728d442d68b9209889e2c348b67da5a",
+    "operator/localnet/package/lifecycle/first-contract.wasm": "f2feb288a74cbbecea3ff0e569d3e72f0b875997262d0d04a44b5ad93e20857a",
+    "operator/localnet/package/lifecycle/second-contract.wasm": "a060fd7b0e376dba4e3c28aadd097043461a83425d280a1c8237fdcfa0bce45b",
+    "operator/localnet/package/lifecycle/sp218-pair-keys.mjs": "d95e2a8ba5a28db150b95f92555a4fde8d996b281d91e6a7f49cc432f13c66fe",
+    "operator/localnet/package/lifecycle/sp218-runner-core.mjs": "41ee0e130654fb07b1df2ee8e502b265d1e6ce23209ff5a4a7e0b4a4fa56edbd",
+    "operator/localnet/package/lifecycle/sp218-runner.mjs": "6db70cf9545b6530166b32deaa1fcc6a762a4c6039dd71910320a4ae5cacd7ce",
+    "operator/localnet/package/lifecycle/sp218-session.py": "16b141261db2d8b7f44fb6075f2581091ab3fac5edc9d7d5b22d1068a04b8638",
+    "operator/localnet/package/lifecycle/sp218-u-ordinary-sign.mjs": "f4b8e42d2e2e626215bb205af5491831a0ee19b0b0d19f870d717e099ce8e779",
+    "operator/localnet/package/lifecycle/sp218-u-sign.mjs": "135bb0cd533cd4822087da7a9d82f5ffbf59c19a129d8098ff5437f7f203944e",
+    "operator/localnet/package/lifecycle/sp218_observations.py": "0928a6c2842f80bfd21eb0a0a6b586ba9cf3a75db336fa7870a8740a27b8decf",
+    "operator/localnet/package/op01-breg.py": "6c23d24b043c71d82a2e90f64c56c2585a19cf21868f54bd88bdec4ff40c8f0e",
+    "operator/localnet/package/op01-record-common.py": "2b793f4fcf36df03166d9fea633897b349e12a74383fe400ddf45470eacb4913",
+    "operator/localnet/package/p7-campaign-runner.py": "a33ceb0a20a82c61103a94d98f8128abf5d071e94659e5de50fc1fff3c8dab05",
+    "operator/localnet/package/p7-native-runner.py": "c4c50ce6f2d681c05e34db5ccb5bc9cd2cd80a0504d9261db260e3794eb9b83f",
+    "operator/localnet/package/p7-op01-runner.py": "028146f3cbb420a59df5c0dad3b3c29570399c961478fc30859fed97502efd22",
+    "operator/localnet/package/sp218-u-setup.py": "ccbb67a7253d6c62513663f931dc66c18549554452e6a00c90676462b3b5f5f5",
+    "operator/localnet/package/upstream-reference.py": "f1c6dd8d804b1ab1791b0438aeb8dd32939d0e73831321404f2b34a75412cac4",
+    "operator/localnet/sp218_launch.py": "9eab037cbc49ef93784a56d13703d4c116ae84b64aad78d2ec2613bf9c8091a2"
+  },
+  "determinism_table_sha256": "86104816bd0ff449128ce71d222f842423857a7b5cf78b18fc22b4838d0869bc",
+  "donor_sweep_sha256": "cfede881130a6202f7a47a113a8c878301cbc4cb0440b161ab8384b9e9da524c",
+  "effective_gas_and_funding": "2a08a6de3df293240375d946eb9f337cc15352ff1c584c77592957a68308923f",
+  "execution_package_manifest_sha256": null,
+  "generation_fixture_sha256": "5723bc3fdc5d986c9362b3416c84a3d1cf3d6d2e1f120eae5ef3955678df0e32",
+  "genesis_donor_public_sha256": "0233289bf2abe0017a485f2d6b2f1790879f8981e279ac7703dd9a2b3145d3b7",
+  "jit_pair_recipe_sha256": "17690225ca112f675e6a3b2e8a4b48ffab6e512eac890e6a66715a7c5b8ac205",
+  "node_candidate": {
+    "commit": "a616204c932049fbd3f981aec288aac3f669259c",
+    "tree": "8ec7c11a983ddd80784517614c2a7d822e3f43f4"
+  },
+  "offline_profile_status": "STATIC_ELF_ONLY: no live collector or native-return credit",
+  "pair_expected_sha256": "34316148ccb20ca72e518ac43201cbbb4a524ba4fedc9564c218cd679901f5eb",
+  "prelaunch_checker_sha256": "0070aeb42588ffca8001cba1edbc2c93ba543cbf1d19081c53d9ef1af9f009a5",
+  "public_signer_identities": "23c5544c3a307182b195c46771c19abb0d7401121e3be314aaa63a81f5686d1f",
+  "r2_gas_packet_sha256": "76ab78ac6d6992645552ee9c1578b682489ab214eb1f27c20665ade322c3afb4",
+  "receipt_recipe_sha256": "a83d73157c00b49a51755397964017aad98f46b6e063404f8155650b7e29199b",
+  "recipe_sha256": "7880429f29cbf4150f3580799acfcd5e6f5fb58b71c87cbc291304e474c51a68",
+  "reference_node_elf_sha256": "93fb4217327f2c9592d09520a72276553b89b554f97e2463572cace7fe4c8a65",
+  "sample_pair_expected_sha256": {
+    "A": "6642d367e056bb6799e4c7402001b5c3100cbd9cc2cd0c5e67fea20e2e79e12f",
+    "B": "c544aab5214023e5e22db82a488abb57d4b0af746033f7e99afc9a22c8092df6"
+  },
+  "sample_pair_manifest_sha256": {
+    "A": {
+      "candidate": "d3c97f22dc02015fc319562628088085aa2bcac0db986e8c1ab9d02c776e0f0a",
+      "reference": "7b42b6a372a649114421ce0b963bd7b365dbcb0977e49f997aa9bde13a5eebd1"
+    },
+    "B": {
+      "candidate": "745f43b9e4bebd5fd0dfc83d64b9f947fbe773b3d4a8c0887168044178e6602c",
+      "reference": "b242fc8ca25ea321ba28095de4bc2a0703d694d336e9eccd973a518244ee5450"
+    }
+  },
+  "schema": "sp218-U-paired39-jit-source-lock-r52",
+  "selected_private_signer_sha256": "ef26615afa84b7729ce5eed9568b518f164100914efa07403180e5b8f86f8e57",
+  "setup_donor_sweep_sha256": "3e361b789d8af56d578403b932d86c343ebbfe8f53808f63be3d0bcf83337963",
+  "setup_donor_sweep_source_sha256": "49fcafe2082462e1ca4b00bac9c63e42ba915b73ff436a252e153a27e0233bba",
+  "setup_phase_sha256": "bda179cc28085d8c5c256d29f778e3b81461ecdafddbb6e72abb561e187228b8",
+  "shared_proxy": {
+    "commit": "77e21eb598b1d87f507ab5edc108c06d30339fd5",
+    "tree": "53a27492011bf82ed06946b3d69ce0b2435a4bb4"
+  },
+  "static_profile_replay_sha256": "5ba9824812f08df28831f1ea59fd061e88568c362106938ccbfa9203e29cf5a0",
+  "static_profile_tool_sha256": "95e9759f1abc52fc42f6d252575f3dfb17a2ba5f8f068600165626577f28b4c2",
+  "static_profile_tool_source_commit": "3f18e8659c7d0c5fee3ccfea9541babc7cebc4a9",
+  "status": "REVIEW DRAFT: X65 R1/R2, X42, LANE A PUSH AND OWNER RUN GRANT PENDING; 250M HARD-CAP PREMISE CORRECTED",
+  "synthetic_prestate_sha256": "e22a4cf464f7e2a4f8b0d1d40ab19e082014f40b2036884ba38acbd9a9a02905",
+  "synthetic_selected_input_sha256": "426d30e4104eb356cc66dfb4422b7870c0e48c3e135435d5397f5fb783caf9c9",
+  "untouched_upstream_node": {
+    "commit": "5123176d1fa9237e52df2680d4e8bbcdc3ceb11a",
+    "tree": "d25f0246d6904754fee4b9270c7baec495366a2d"
+  }
+}

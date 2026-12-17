@@ -1,0 +1,3 @@
+drwa-run-slot: 2026-12-17 02:17:14 slot .drwa-focused-quick.lock cores 0-23
+ok  	github.com/multiversx/mx-chain-go/process/block	1.029s
+ok  	github.com/multiversx/mx-chain-go/process/block/preprocess	1.033s

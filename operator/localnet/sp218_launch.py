@@ -12,6 +12,7 @@ import threading
 import time
 import tomllib
 
+sys.dont_write_bytecode = True
 qualified_path = Path(__file__).with_name("sp218_qualified_launch_startup_view.py")
 if (qualified_path.is_symlink() or
         hashlib.sha256(qualified_path.read_bytes()).hexdigest() != "8c66a0f14f9daebee2b93dd35fa7b5cf143ae3a3bd957cfd9d6ea30856fe050a"):
@@ -87,13 +88,57 @@ def sp213_step(name, man, manifest_path, digest, out, python):
     if name != "sp218":
         raise SystemExit("SP2-18 phase differs")
     entry = "sp218-session.py"
-    for member in (entry, "role_restart.py", "restart_procedure.py", "sp218_restart.py"):
+    for member in (entry, "role_restart.py", "restart_procedure.py", "sp218_restart.py", "sp218-u-setup.py", "p7-op01-runner.py", "p7-native-runner.py", "p7-campaign-runner.py", "op01-breg.py", "op01-record-common.py"):
         if lines.get(member) != hashlib.sha256((assembly / member).read_bytes()).hexdigest():
             raise SystemExit("SP2-18 refused: " + member + " is not the sealed copy")
     limit = native_runtime_seconds(man["operator_env"]["LOCAL_OVERRIDES"])
     return {"name": name, "argv": [python, "-I", "-B", str(assembly / entry), name, str(assembly),
                                    digest, str(out / name)], "cwd": str(assembly),
-            "timeout": min(limit,338)}
+            # Enabled U runs B registration before the ordinary segment.
+            # Keep the manifest's 338s ordinary cap in sp218-session, while
+            # this outer step preserves the native 60s stop reserve.
+            "timeout": min(limit-60,540) if man.get("sp218_feature_mode")=="enabled" and
+                        man.get("sp218_account_mode")=="unmarked" else min(limit,338)}
+
+
+def paired_receipt_guard(manifest_path, manifest_sha256, work):
+    """The candidate launcher may only consume the pair's prelaunch binding."""
+    path = work.parent / "LOADER_RECEIPT_BINDING.json"
+    receipt = manifest_path.parent / "public-loader-receipt.json"
+    if (work.name != "candidate" or path.is_symlink() or not path.is_file() or
+            receipt.is_symlink() or not receipt.is_file()):
+        raise SystemExit("SP2-18 paired loader binding unavailable")
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise SystemExit("SP2-18 paired loader binding duplicate field")
+            result[key] = value
+        return result
+    binding = json.loads(path.read_bytes(), object_pairs_hook=unique)
+    receipt_sha = hashlib.sha256(receipt.read_bytes()).hexdigest()
+    if (set(binding) != {"schema", "candidate_manifest_sha256", "recipe_sha256",
+                         "loader_receipt_sha256", "completed_unix"} or
+            binding["schema"] != "sp218-pair-loader-binding-v1" or
+            binding["candidate_manifest_sha256"] != manifest_sha256 or
+            binding["loader_receipt_sha256"] != receipt_sha or
+            not isinstance(binding["recipe_sha256"], str) or
+            re.fullmatch("[0-9a-f]{64}", binding["recipe_sha256"]) is None or
+            type(binding["completed_unix"]) is not int or binding["completed_unix"] <= 0):
+        raise SystemExit("SP2-18 paired loader binding differs")
+    return binding
+
+
+def selected_launch_at(man, now):
+    """Start the pair at the selected second so native health spans genesis."""
+    clock = man.get("clock") or {}
+    genesis, window = clock.get("genesis_start"), clock.get("operator_window")
+    if (type(genesis) is not int or not isinstance(window, list) or len(window) != 2 or
+            any(type(v) is not int for v in window) or
+            not window[0] <= genesis - 60 <= window[1] or
+            int(now) != genesis - 60):
+        raise SystemExit("SP2-18 refused: launch must be at genesis minus 60 seconds")
+    return genesis - 60
 
 
 def main():
@@ -105,10 +150,13 @@ def main():
     verify_launcher(man, Path(manifest_path))
     root = Path(man["package_root"]); env_m = man["operator_env"]
     paired = mode=="session" and len(rest)==3 and rest[-1]=="--paired-stdin"
+    if not paired:
+        raise SystemExit("SP2-18 paired input required before session")
     if paired:
         if "sp218_observation_segment" not in man or not __import__("stat").S_ISFIFO(os.fstat(0).st_mode):
             raise SystemExit("paired input requires a sealed ordinary segment and a private pipe")
         rest=rest[:-1]
+    paired_receipt_guard(Path(manifest_path), digest, Path(work))
     anchor = env_m["NATIVE_DRWA_STARTUP_RECORD"]; overlay = env_m["NATIVE_DRWA_OVERLAY"]
     identity = man["native_package_identity"]["sha256"]
     record_sha, record_bytes, record = anchor.split(":", 2)
@@ -124,6 +172,7 @@ def main():
     rec = tomllib.loads(rec_raw.decode())
     if mode != "session" or len(rest) != 2 or rest[0] != "--owner-sealed" or rest[1] != identity:
         raise SystemExit("SP2-18 session requires exact owner-sealed identity")
+    launch_at = selected_launch_at(man, time.time())
     window_record = operator_window_check(man, time.time())
     phases = session_phases(man, mode)
     if private_lifecycle_source(man, manifest_path, digest, mode) is not None:
@@ -181,6 +230,7 @@ def main():
                                                    "mode": mode, "read_only_file_mounts": ro_files, "admission": RELEASE,
                                                    "roles": roles, "facts": facts,
                                                    "operator_window_check": window_record,
+                                                   "selected_launch_at": launch_at,
                                                    "p9_addresses": None}, indent=1) + "\n")
     child = subprocess.Popen(argv, stdin=None if paired else subprocess.DEVNULL)
     stop = threading.Event(); log = {}

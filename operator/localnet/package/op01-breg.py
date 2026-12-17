@@ -438,8 +438,9 @@ def replay(manifest, shard, target, start_nonce, parent_shard_hash,
 
 
 class WorkBudget:
-    def __init__(self, choice, fetch):
+    def __init__(self, choice, fetch, capture=None):
         self.fetch_source = fetch
+        self.capture = capture
         self.scan_blocks = choice["max_scanned_blocks"]
         self.replay_blocks = choice["max_replay_blocks"]
         self.requests = choice["max_requests"]
@@ -457,10 +458,16 @@ class WorkBudget:
              "B_reg response byte limit exceeded")
         self.used_bytes += size
         need(time.monotonic() < self.deadline, "B_reg observer wall limit exceeded")
+        if self.capture is not None:
+            # Persist the last complete public response before a proof or
+            # expected-value check can refuse it. A stop never resends.
+            self.capture({"status": "READ_ONLY_RESPONSE_BEFORE_CHECK; NO RESEND",
+                           "role": role, "route": route, "response": response,
+                           "requests": self.used_requests, "response_bytes": self.used_bytes})
         return response
 
 
-def collect(payload, fetch=path, progress=None):
+def collect(payload, fetch=path, progress=None, capture_response=None):
     manifest, plan, capture = (payload.get(x) for x in ("manifest", "plan", "capture"))
     need(type(manifest) is dict and type(plan) is dict and type(capture) is dict,
          "B_reg sealed context absent")
@@ -491,7 +498,7 @@ def collect(payload, fetch=path, progress=None):
     before = capture.get("breg_pre_heights", {}).get("observer" + str(shard))
     need(type(before) is int and before >= 0, "B_reg pre-send final height absent")
     domain = bytes.fromhex(choice["domain_hex"])
-    budget = WorkBudget(choice, fetch)
+    budget = WorkBudget(choice, fetch, capture_response)
     limited = budget.fetch
     effects, submission = readiness_effects(manifest, capture, token.encode(), shard, limited)
     cursor = before
@@ -569,17 +576,18 @@ def collect(payload, fetch=path, progress=None):
 
 
 if __name__ == "__main__":
-    def write_progress(value):
-        selected = Path(sys.argv[1])
-        need(selected.is_absolute() and selected.name == "BREG-PROGRESS.json" and
-             selected.parent.is_dir(), "B_reg progress destination differs")
+    def write_record(selected, value, name):
+        need(selected.is_absolute() and selected.name == name and
+             selected.parent.is_dir(), "B_reg custody destination differs")
         with tempfile.NamedTemporaryFile(mode="w", dir=selected.parent,
-                                         prefix=".breg-progress-", delete=False) as output:
+                                         prefix=".breg-read-", delete=False) as output:
             temporary = Path(output.name)
             json.dump(value, output, sort_keys=True, indent=2)
             output.write("\n")
         os.replace(temporary, selected)
-    need(len(sys.argv) in (1, 2), "B_reg progress argument differs")
-    json.dump(collect(json.load(sys.stdin), progress=write_progress if len(sys.argv) == 2 else None),
+    need(len(sys.argv) in (1, 2, 3), "B_reg custody arguments differ")
+    progress = (lambda value: write_record(Path(sys.argv[1]), value, "BREG-PROGRESS.json")) if len(sys.argv) >= 2 else None
+    capture_response = (lambda value: write_record(Path(sys.argv[2]), value, "BREG-LAST-RESPONSE.json")) if len(sys.argv) == 3 else None
+    json.dump(collect(json.load(sys.stdin), progress=progress, capture_response=capture_response),
               sys.stdout, sort_keys=True)
     sys.stdout.write("\n")

@@ -35,7 +35,7 @@ ESDT_SYSTEM_CONTRACT = "erd1qqqqqqqqqqqqqqqpqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqzllls
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 HEX = re.compile(r"(?:[0-9a-f]{2})+\Z")
 DEC = re.compile(r"(?:0|[1-9][0-9]*)\Z")
-ROUTE = re.compile(r"/(?:address/erd1[0-9a-z]{58}/(?:key/[0-9a-f]+|balance)?\?onFinalBlock=true|proof/root-hash/[0-9a-f]{64}/address/erd1[0-9a-z]{58}(?:/key/[0-9a-f]+)?|block/by-hash/[0-9a-f]{64}\?withTxs=true|transaction/[0-9a-f]{64}\?withResults=true)\Z")
+ROUTE = re.compile(r"/(?:address/erd1[0-9a-z]{58}(?:/(?:key/[0-9a-f]+|balance))?\?onFinalBlock=true|proof/root-hash/[0-9a-f]{64}/address/erd1[0-9a-z]{58}(?:/key/[0-9a-f]+)?|block/by-hash/[0-9a-f]{64}\?withTxs=true|transaction/[0-9a-f]{64}\?withResults=true)\Z")
 
 
 def require(ok, message):
@@ -529,9 +529,11 @@ def capture_step(io, manifest, row, tx, tx_hash, prestate, folder):
     require(type(receipt) is dict and type(receipt.get("transaction")) is dict,
             "native receipt unavailable; no resend")
     result = receipt["transaction"]
-    require(result.get("hash") == tx_hash and result.get("status") == "success" and
-            all(str(result.get(k)) == str(v) for k, v in tx.items() if k != "signature"),
-            "native result or original differs")
+    require(result.get("hash") == tx_hash, "native receipt original hash differs")
+    require(result.get("status") == "success", "native receipt execution status differs")
+    for k, v in tx.items():
+        if k != "signature":
+            require(str(result.get(k)) == str(v), "native receipt original field differs: " + k)
     initial = tx["gasLimit"] * tx["gasPrice"]
     paid = result.get("fee")
     require(type(paid) is str and DEC.fullmatch(paid) and 0 <= int(paid) <= initial and
@@ -542,8 +544,10 @@ def capture_step(io, manifest, row, tx, tx_hash, prestate, folder):
                   "refund": initial - int(paid), "source": "signed gas limit × price minus returned fee"}
     put_new(folder / "SETTLEMENT.json", settlement)
     block_hash, block_nonce = result.get("blockHash"), result.get("blockNonce")
-    require(type(block_hash) is str and HASH.fullmatch(block_hash) and
-            type(block_nonce) is int and block_nonce >= 0, "committed block coordinates absent")
+    require(type(block_hash) is str and HASH.fullmatch(block_hash),
+            "committed receipt block hash absent")
+    require(type(block_nonce) is int and block_nonce >= 0,
+            "committed receipt block nonce absent")
     # Native node status exposes the highest finalized nonce; the observer
     # block-by-nonce read binds that finalized coordinate to hash and root.
     observer = row["observer"]
@@ -556,10 +560,14 @@ def capture_step(io, manifest, row, tx, tx_hash, prestate, folder):
     witnessed = io.observe(manifest, observer,
                            f"/block/by-nonce/{block_nonce}?withTxs=true&withLogs=true")["block"]
     put_new(folder / "HEADER.json", witnessed)
-    require(witnessed.get("hash") == block_hash and witnessed.get("nonce") == block_nonce and
-            witnessed.get("status") == "on-chain" and
-            type(witnessed.get("stateRootHash")) is str and HASH.fullmatch(witnessed["stateRootHash"]),
-            "finalized canonical header/root differs")
+    require(witnessed.get("hash") == block_hash,
+            "finalized canonical header hash differs from receipt")
+    require(witnessed.get("nonce") == block_nonce,
+            "finalized canonical header nonce differs from receipt")
+    require(witnessed.get("status") == "on-chain",
+            "finalized canonical header status differs")
+    require(type(witnessed.get("stateRootHash")) is str and HASH.fullmatch(witnessed["stateRootHash"]),
+            "finalized canonical header state root absent")
     reads = {}
     payer_root = None
     for entry in row["readbacks"]:
@@ -580,18 +588,22 @@ def capture_step(io, manifest, row, tx, tx_hash, prestate, folder):
         if entry["id"] == "payer":
             payer = reads["payer"]["data"]
             payer_root = payer.get("blockInfo", {}).get("rootHash")
-            require(type(payer_root) is str and HASH.fullmatch(payer_root) and
-                    type(payer.get("balance")) is str and DEC.fullmatch(payer["balance"]),
-                    "payer final balance/root unavailable")
+            require(type(payer_root) is str and HASH.fullmatch(payer_root),
+                    "payer final root unavailable")
+            require(type(payer.get("balance")) is str and DEC.fullmatch(payer["balance"]),
+                    "payer final balance unavailable")
         if entry["id"] == "account-proof":
-            require(payer_root is not None and
-                    route == f"/proof/root-hash/{payer_root}/address/{tx['sender']}" and
-                    source == reads["payer"]["source"] and
-                    type(reads["account-proof"]["data"].get("proof")) is list and
-                    reads["account-proof"]["data"]["proof"] and
-                    io.verify_account_proof(manifest, source, payer_root, tx["sender"],
-                                            reads["account-proof"]["data"]["proof"]),
-                    "payer account proof is not bound to final root")
+            require(payer_root is not None, "payer account proof final root unavailable")
+            require(route == f"/proof/root-hash/{payer_root}/address/{tx['sender']}",
+                    "payer account proof route differs from final root and sender")
+            require(source == reads["payer"]["source"],
+                    "payer account proof observer differs from payer readback")
+            account_proof = reads["account-proof"]["data"].get("proof")
+            require(type(account_proof) is list and account_proof,
+                    "payer account proof absent")
+            require(io.verify_account_proof(manifest, source, payer_root,
+                                            tx["sender"], account_proof),
+                    "payer account proof verification differs")
     return {"tx": tx, "tx_hash": tx_hash, "send": sent, "receipt": receipt,
             "settlement": settlement,
             "prestate": prestate,
@@ -627,14 +639,21 @@ def native_record_key(io, manifest, role, key, captured, folder, label,
             block.get("status") == "on-chain", "native final account block differs")
     committed = captured["receipt"]["transaction"]
     header = captured["header"]
-    require(block_hash == committed.get("blockHash") == header.get("hash") and
-            nonce == committed.get("blockNonce") == header.get("nonce") and
-            block.get("hash") == header.get("hash") and block.get("nonce") == header.get("nonce"),
-            "native record block is not receipt committed block")
+    require(block_hash == committed.get("blockHash"),
+            "native record block hash differs from receipt")
+    require(block_hash == header.get("hash") and block.get("hash") == block_hash,
+            "native record block hash differs from canonical header")
+    require(nonce == committed.get("blockNonce"),
+            "native record block nonce differs from receipt")
+    require(nonce == header.get("nonce") and block.get("nonce") == nonce,
+            "native record block nonce differs from canonical header")
     canonical_root = header.get("stateRootHash")
-    require(type(canonical_root) is str and HASH.fullmatch(canonical_root) and
-            block.get("stateRootHash") == canonical_root and root == canonical_root,
-            "native final account/proof root differs from receipt committed header root")
+    require(type(canonical_root) is str and HASH.fullmatch(canonical_root),
+            "native record canonical header state root unavailable")
+    require(block.get("stateRootHash") == canonical_root,
+            "native record block state root differs from canonical header")
+    require(root == canonical_root,
+            "native final account root differs from receipt committed header root")
     proof = io.observe(manifest, role,
                        f"/proof/root-hash/{canonical_root}/address/{address}/key/{key}")
     put_new(folder / (label + "-PROOF.json"), proof)
@@ -645,14 +664,22 @@ def native_record_key(io, manifest, role, key, captured, folder, label,
     require(type(before.get("value")) is str and
          re.fullmatch(r"(?:[0-9a-f]{2})*", before["value"]),
          "native proof value malformed")
-    require(block.get("stateRootHash") == root and proof.get("value") == before["value"] and
-            type(proof.get("dataTrieRootHash")) is str and HASH.fullmatch(proof["dataTrieRootHash"]) and
-            type(p.get("mainProof")) is list and p["mainProof"] and
-            type(p.get("dataTrieProof")) is list and p["dataTrieProof"] and
-            io.verify_account_proof(manifest, verifier_role, canonical_root, address, p["mainProof"]) and
-            io.verify_account_proof(manifest, verifier_role, proof["dataTrieRootHash"], key, p["dataTrieProof"]) and
-            repeated == before,
-            "native system record proof or repeated final read differs")
+    require(block.get("stateRootHash") == root,
+            "native system record proof root differs from block")
+    require(proof.get("value") == before["value"],
+            "native system record proof logical value differs from final read")
+    require(type(proof.get("dataTrieRootHash")) is str and HASH.fullmatch(proof["dataTrieRootHash"]),
+            "native system record data-trie root unavailable")
+    require(type(p.get("mainProof")) is list and p["mainProof"],
+            "native system record account proof absent")
+    require(type(p.get("dataTrieProof")) is list and p["dataTrieProof"],
+            "native system record data-trie proof absent")
+    require(io.verify_account_proof(manifest, verifier_role, canonical_root, address, p["mainProof"]),
+            "native system record account proof verification differs")
+    require(io.verify_account_proof(manifest, verifier_role, proof["dataTrieRootHash"], key, p["dataTrieProof"]),
+            "native system record data-trie proof verification differs")
+    require(repeated == before,
+            "native system record repeated final read differs")
     parser = io.op01_breg
     main_leaf = bytes.fromhex(p["mainProof"][-1])
     data_leaf = bytes.fromhex(p["dataTrieProof"][-1])
@@ -896,7 +923,7 @@ def load_selected(assembly, expected_sha):
     inventory_name = "p7/op01-procedure-inventory.json"
     inventory_raw = (assembly / "package" / inventory_name).read_bytes()
     require(sha(inventory_raw) ==
-            "f7907a9936429a86923d8f89485562fc154598be74d66bedfdae0d0b2f2d0b98" and
+            "29b2034eab32696883f00c02f3a9d2ef011c4229a868e5aca2c64d593ed084f5" and
             manifest["members"].get(inventory_name, {}).get("sha256") == sha(inventory_raw),
             "OP01 selected procedure inventory differs")
     inventory = json.loads(inventory_raw)

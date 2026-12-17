@@ -410,14 +410,128 @@ export function checkFresh(selected,genesis,nodes,direct,delegated,rewards){
     ...delegated.map(x=>x.delegatorAddress),...rewards.map(x=>x.address)]);
   requireOrdinary(selected.every(a=>typeof a==="string"&&!taken.has(a)),"fresh wallet owns stake or reward key");
 }
-export function checkFunding(row,before,after,reserve,shard,donor,wallet){
+export function checkFunding(row,before,after,reserve,shard,donor,wallet,setupPrestate){
+  const expected=setupPrestate??{nonce:0,balance:"0"};
+  requireOrdinary(Number.isSafeInteger(expected.nonce)&&expected.nonce>=0&&
+    typeof expected.balance==="string"&&/^(0|[1-9][0-9]*)$/.test(expected.balance)&&
+    before.projection.nonce===expected.nonce&&before.projection.balance===expected.balance,
+    "ordinary funding prestate differs from setup receipt");
   const h=row.history;
   requireOrdinary(h.status==="success"&&row.process_status.status==="success"&&h.sender===donor&&h.receiver===wallet&&
     h.sourceShard===shard&&h.destinationShard===shard&&BigInt(h.value)===reserve&&row.canonical_legs.length===1&&
     row.canonical_legs[0].history.hash===h.hash&&row.canonical_legs[0].block.hash===h.blockHash&&
     before.observed.block.nonce<h.blockNonce&&after.observed.block.nonce>=h.blockNonce&&
-    before.projection.balance==="0"&&before.projection.nonce===0&&after.projection.nonce===0&&
-    BigInt(after.projection.balance)===reserve,"ordinary funding not final or wrong delta");
+    after.projection.nonce===expected.nonce&&
+    BigInt(after.projection.balance)===BigInt(expected.balance)+reserve,"ordinary funding not final or wrong delta");
+}
+export function selectedSetupPrestate(manifest,segment,manifestHash,receipt){
+  const hex=value=>typeof value==="string"&&/^[0-9a-f]{64}$/.test(value);
+  if(manifest.sp218_account_mode==="unmarked"&&manifest.sp218_feature_mode==="disabled"){
+    requireOrdinary(manifest.schema==="f3-sealed-localnet-manifest-v1"||
+      manifest.schema==="sp218-upstream-reference-v1","selected disabled arm differs");
+    requireOrdinary(receipt===null,"disabled ordinary pair cannot claim native setup");
+    return {};
+  }
+  if(manifest.sp218_account_mode==="unmarked"&&manifest.sp218_feature_mode!==undefined){
+    const reference=manifest.schema==="sp218-upstream-reference-v1";
+    const nativeB=!reference;
+    requireOrdinary(reference||manifest.schema==="f3-sealed-localnet-manifest-v1",
+      "selected unmarked setup arm differs");
+    requireOrdinary(["enabled","disabled"].includes(manifest.sp218_feature_mode)&&
+      receipt?.schema===(reference?"sp218-reference-ordinary-prestate-receipt-v1":
+        "sp218-native-unmarked-setup-receipt-v1")&&
+      receipt.manifest_sha256===manifestHash&&receipt.segment===segment.name&&
+      (nativeB?hex(receipt.b_registration_hash):!Object.hasOwn(receipt,"b_registration_hash"))&&
+      hex(receipt.ordinary_token_state_sha256)&&
+      !Object.hasOwn(receipt,"holder_decision_hash")&&!Object.hasOwn(receipt,"native_profile")&&
+      receipt.ordinary_accounts&&
+      Object.keys(receipt.ordinary_accounts).sort().join(",")===segment.wallets.slice().sort().join(","),
+      "selected unmarked native setup receipt differs");
+    for(const name of segment.wallets){
+      const account=receipt.ordinary_accounts[name];
+      requireOrdinary(Number.isSafeInteger(account?.nonce)&&account.nonce>=0&&
+        typeof account.balance==="string"&&/^(0|[1-9][0-9]*)$/.test(account.balance),
+        "selected unmarked native setup account differs");
+    }
+    const before=receipt.issuer_nonce_before,steps=receipt.setup_steps;
+    requireOrdinary(Number.isSafeInteger(before)&&before>=0&&before<=Number.MAX_SAFE_INTEGER-3&&
+      Array.isArray(steps)&&steps.length===3&&
+      steps.every((step,i)=>step?.id===(nativeB?["01B","01C","01D"][i]:`ordinary-${i+1}`)&&
+        step?.signer==="issuer"&&
+        steps[i]?.nonce===before+i&&hex(steps[i]?.hash))&&
+      (!nativeB||steps[2].hash===receipt.b_registration_hash)&&
+      receipt.ordinary_accounts.issuer.nonce===before+steps.length,
+      "unmarked setup issuer nonce not derived from committed originals");
+    return receipt.ordinary_accounts;
+  }
+  if(manifest.sp218_account_mode!=="marked"){
+    requireOrdinary(manifest.sp218_account_mode===undefined||manifest.sp218_account_mode==="unmarked",
+      "unknown holder mode");
+    requireOrdinary(receipt===null,"unexpected native setup receipt");
+    return {};
+  }
+  const holder=segment.wallets.includes("same")?"same":"issuer";
+  requireOrdinary(receipt?.schema==="sp218-native-setup-receipt-v1"&&
+    receipt.manifest_sha256===manifestHash&&receipt.segment===segment.name&&
+    receipt.holder===holder&&hex(receipt.b_registration_hash)&&hex(receipt.holder_decision_hash)&&
+    receipt.native_profile?.holder===holder&&receipt.native_profile?.marked===true&&
+    receipt.native_profile?.control_epoch===0&&hex(receipt.native_profile?.root_hash)&&
+    hex(receipt.ordinary_token_state_sha256)&&receipt.ordinary_accounts&&
+    Object.keys(receipt.ordinary_accounts).sort().join(",")===segment.wallets.slice().sort().join(","),
+    "selected native setup receipt differs");
+  for(const name of segment.wallets){
+    const account=receipt.ordinary_accounts[name];
+    requireOrdinary(Number.isSafeInteger(account?.nonce)&&account.nonce>=0&&
+      typeof account.balance==="string"&&/^(0|[1-9][0-9]*)$/.test(account.balance),
+      "selected native setup account differs");
+  }
+  requireOrdinary(receipt.ordinary_accounts.issuer.nonce>=3,
+    "native B setup issuer nonce absent");
+  // The issuer's expected nonce is derived from the committed setup originals,
+  // never selected by a standalone account projection in the receipt.
+  const before=receipt.issuer_nonce_before, steps=receipt.setup_steps;
+  requireOrdinary(Number.isSafeInteger(before)&&before>=0&&before<=Number.MAX_SAFE_INTEGER-3&&
+    Array.isArray(steps)&&steps.length===3&&
+    ["01B","01C","01D"].every((id,i)=>steps[i]?.id===id&&steps[i]?.signer==="issuer"&&
+      steps[i]?.nonce===before+i&&hex(steps[i]?.hash))&&
+    steps[2].hash===receipt.b_registration_hash&&
+    receipt.ordinary_accounts.issuer.nonce===before+3,
+    "native B setup issuer nonce not derived from committed originals");
+  return receipt.ordinary_accounts;
+}
+export function checkFeatureActivation(mode,config,points){
+  const shards=[0,1,2,4294967295],hex=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
+  requireOrdinary((mode==="enabled"||mode==="disabled")&&config?.epoch===2&&config.round===40&&
+    ((config.arm==="candidate"&&config.enforcement===(mode==="enabled"?2:1000000))||
+      (config.arm==="reference"&&config.enforcement===null))&&
+    Array.isArray(points)&&points.length===4&&points.every((point,i)=>point?.shard===shards[i]),
+    "selected native feature activation inputs differ");
+  for(const point of points){
+    const {shard,status,block}=point;
+    requireOrdinary(status?.erd_shard_id===shard&&Number.isSafeInteger(status.erd_highest_final_nonce)&&
+      status.erd_highest_final_nonce>0&&block?.shard===shard&&
+      block.nonce===status.erd_highest_final_nonce&&block.status==="on-chain"&&
+      hex(block.hash)&&hex(block.stateRootHash)&&Number.isSafeInteger(block.epoch)&&block.epoch>=0&&
+      Number.isSafeInteger(block.round)&&block.round>=0,
+      "selected final feature activation coordinate differs");
+    requireOrdinary(mode!=="disabled"||config.enforcement===null||block.epoch<config.enforcement,
+      "disabled native feature became active");
+  }
+  return points.every(({block})=>block.epoch>=config.epoch&&block.round>=config.round);
+}
+// The disabled cohort never sends a native setup original. Recheck the
+// installed enforcement bound at each finalized coordinate before every
+// ordinary original, because a long pair can cross an epoch after preflight.
+export function checkDisabledSetupWindow(config,points){
+  requireOrdinary(config?.arm==="candidate"&&
+    checkFeatureActivation("disabled",config,points),
+    "disabled native setup refusal no longer holds");
+}
+export function featureFinalNonce(status,shard){
+  const nonce=status?.erd_highest_final_nonce;
+  requireOrdinary(status?.erd_shard_id===shard&&Number.isSafeInteger(nonce)&&nonce>=0,
+    "selected final feature nonce unavailable");
+  return nonce===0?null:nonce;
 }
 // Once the first eligible finalized epoch is reached, read that state
 // exactly once. A later epoch or a read that still shows pending is a
@@ -434,16 +548,101 @@ export async function observeGuardianActivation(epoch, readBlock, readAt, pause)
   }
 }
 export function checkCheckpoint(before,after){requireOrdinary(isDeepStrictEqual(before,after),"ordinary retained observation differs");}
+export function corruptGuardianSignature(signature){
+  requireOrdinary(signature?.length===64,"guardian signature unavailable for hostile case");
+  const changed=Buffer.from(signature);
+  changed[0]^=1;
+  return changed;
+}
+export async function observeNativeReassignment(roleStatus,blockAt,pause,remaining,maxEpochs,validatorRoles){
+  requireOrdinary(maxEpochs===2 && Array.isArray(validatorRoles) && validatorRoles.length>0 &&
+    new Set(validatorRoles).size===validatorRoles.length &&
+    validatorRoles.every(r=>/^validator[0-7]$/.test(r)),"reassignment role selection differs");
+  const placement=m=>m && m.erd_node_type==="validator" && m.erd_is_syncing===0 &&
+    /^[0-9a-fA-F]{192}$/.test(m.erd_public_key_block_sign??"") &&
+    ["erd_epoch_number","erd_shard_id","erd_current_round","erd_nonce","erd_highest_final_nonce"]
+      .every(k=>Number.isSafeInteger(m[k])&&m[k]>=0) &&
+    [0,1,2,4294967295].includes(m.erd_shard_id) &&
+    m.erd_highest_final_nonce>0 && m.erd_highest_final_nonce<=m.erd_nonce;
+  let previous=await roleStatus();
+  requireOrdinary(validatorRoles.every(r=>placement(previous[r])),"reassignment starting placement unavailable");
+  const startEpoch=Math.min(...validatorRoles.map(r=>previous[r].erd_epoch_number));
+  while(remaining()>1000){
+    const current=await roleStatus();
+    if(validatorRoles.every(r=>placement(current[r]))){
+      const adjacent=validatorRoles.every(r=>current[r].erd_epoch_number===previous[r].erd_epoch_number+1 &&
+        current[r].erd_current_round>previous[r].erd_current_round &&
+        current[r].erd_public_key_block_sign===previous[r].erd_public_key_block_sign);
+      if(adjacent){
+        const changed=validatorRoles.filter(r=>current[r].erd_shard_id!==previous[r].erd_shard_id);
+        requireOrdinary(Math.max(...validatorRoles.map(r=>current[r].erd_epoch_number))<=startEpoch+maxEpochs,
+          "reassignment exceeded selected epoch bound");
+        if(changed.length){
+          const reconciled=[];
+          for(const role of changed){
+            const after=current[role],shard=after.erd_shard_id;
+            const observer={0:"observer0",1:"observer1",2:"observer2",4294967295:"observer3"}[shard];
+            let accepted;
+            for(let attempts=0;attempts<30 && remaining()>1000;attempts++){
+              const now=await roleStatus(),v=now[role],o=now[observer];
+              if(placement(v)&&v.erd_public_key_block_sign===after.erd_public_key_block_sign &&
+                 v.erd_shard_id===shard && v.erd_epoch_number>=after.erd_epoch_number &&
+                 o?.erd_shard_id===shard && o.erd_is_syncing===0 &&
+                 Number.isSafeInteger(o.erd_highest_final_nonce)){
+                const common=Math.min(v.erd_highest_final_nonce,o.erd_highest_final_nonce);
+                if(common>after.erd_highest_final_nonce){
+                  const vb=await blockAt(role,common),ob=await blockAt(observer,common);
+                  if(vb && ob && isDeepStrictEqual(vb,ob)){
+                    accepted={role,shard,validator:v,observer:o,validator_block:vb,observer_block:ob};break;
+                  }
+                }
+              }
+              await pause(1000);
+            }
+            requireOrdinary(accepted,"reassigned validator/observer continuation unavailable");
+            reconciled.push(accepted);
+          }
+          return {before:Object.fromEntries(validatorRoles.map(r=>[r,previous[r]])),
+            after:Object.fromEntries(validatorRoles.map(r=>[r,current[r]])),reconciled};
+        }
+        previous=current;
+      }
+      requireOrdinary(Math.max(...validatorRoles.map(r=>current[r].erd_epoch_number))<=startEpoch+maxEpochs,
+        "reassignment exceeded selected epoch bound");
+    }
+    await pause(1000);
+  }
+  throw new Error("native reassignment unavailable inside selected bound");
+}
+export function selectedFundingSources(genesis, shardOf, wallets, reserve, fundingFee){
+  requireOrdinary(Array.isArray(genesis)&&genesis.length>=3&&Array.isArray(wallets)&&
+    typeof reserve==="bigint"&&reserve>0n&&typeof fundingFee==="bigint"&&fundingFee>0n,
+    "selected funding geometry differs");
+  const chosen={0:genesis[0],1:genesis[1],2:genesis.at(-1)};
+  requireOrdinary(new Set(Object.values(chosen).map(x=>x?.address)).size===3,
+    "selected funding donor identities overlap");
+  for(const shard of [0,1,2]){
+    const item=chosen[shard];
+    requireOrdinary(item&&shardOf(item.address)===shard&&/^(0|[1-9][0-9]*)$/.test(item.balance),
+      "selected funding donor shard or balance differs");
+    const count=wallets.filter(x=>x.shard===shard).length;
+    requireOrdinary(BigInt(item.balance)>=(reserve+fundingFee)*BigInt(count),
+      "selected funding donor cannot pay reserve and own fees");
+  }
+  return Object.fromEntries([0,1,2].map(shard=>[shard,chosen[shard].address]));
+}
+
 export async function runSteps(segment,adapter){
   let checkpoint,history=[];
   for(const step of segment.steps){
     adapter.rowBudget();
     let row;
     if(step.kind==="transaction"){row=await adapter.transaction(step);history.push({row,step});}
+    else if(step.kind==="submission-refusal")row=await adapter.submissionRefusal(step);
     else if(step.kind==="wait")row=await adapter.read(step.reads);
     else if(step.kind==="checkpoint"){
       row=await adapter.read(step.reads);
-      if(step.id==="before_restart")checkpoint=row.value;
+      if(["before_restart","before_reassignment","before_constraints"].includes(step.id))checkpoint=row.value;
       else {
         requireOrdinary(checkpoint!==undefined,"restart checkpoint missing");
         checkCheckpoint(checkpoint,row.value);
@@ -452,8 +651,14 @@ export async function runSteps(segment,adapter){
     }else if(step.kind==="restart"){
       requireOrdinary(checkpoint!==undefined,"restart before checkpoint");
       row=await adapter.restart(step);
+    }else if(step.kind==="reassignment"){
+      requireOrdinary(checkpoint!==undefined,"reassignment before checkpoint");
+      row=await adapter.reassignment(step);
+    }else if(step.kind==="role-mode"){
+      row=await adapter.roleMode(step);
     }else throw new Error("unknown ordinary segment step");
-    adapter.emit({kind:"sp218-observation",id:step.id,row});
+    const emitted=adapter.emit({kind:"sp218-observation",id:step.id,row});
+    if(adapter.afterStep)await adapter.afterStep(step,emitted);
   }
 }
 

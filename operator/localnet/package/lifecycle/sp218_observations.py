@@ -29,6 +29,7 @@ META = 4294967295
 REFERENCE = "5123176d1fa9237e52df2680d4e8bbcdc3ceb11a"
 SHARDS = (0, 1, 2, META)
 WALLETS = ("issuer", "same", "remote1", "remote2")
+CONTRACTS = ("A.second", "A.first", "C.second", "C.first")
 FINALIZED_V3_ALLSFT = "allsft-roles-finalized-v3"
 ROLE_SLOTS = ("observer0", "validator2", "observer1", "validator4",
               "observer2", "validator6", "observer3", "validator0")
@@ -110,19 +111,56 @@ def expected_outcome(step):
 
 def transaction(id, sender, receiver, function, args=(), *, value=0, guardian=None,
                 relayer=None, before=(), after=(), creates=None, ticker=None,
-                expected_status="success", expected_history_status=None, gas_limit=None):
+                expected_status="success", expected_history_status=None, gas_limit=None,
+                signature_mode="valid"):
     # Every transaction retains native account balance/nonce and all raw
     # protocol output, even when the operation's specific readback is a token.
     accounts = tuple(account(w) for w in WALLETS)
     outcome = expected_outcome(dict(expected_status=expected_status, expected_history_status=expected_history_status))
     require(outcome[0] == "success" or not creates, "failed operation cannot create a binding")
+    require(signature_mode in ("valid", "invalid-guardian") and
+            (signature_mode == "valid" or (guardian and outcome[0] != "success")),
+            "unsupported ordinary signature selection")
     return dict(id=id, kind="transaction", sender=sender, receiver=receiver,
                 function=function, args=list(args), value=value, guardian=guardian,
                 relayer=relayer, before=list(accounts + tuple(before)),
                 after=list(accounts + tuple(after)), creates=creates, ticker=ticker,
                 expected_status=outcome[0], expected_history_status=outcome[1], gas_limit=gas_limit,
+                signature_mode=signature_mode,
                 required=["request", "process_status", "history", "canonical_legs",
                           "result_legs", "receipt_commitments", "ordered_results", "ordered_logs", "before", "after"])
+
+
+def ordinary_deploy(id, code, token, second=None):
+    """Stock v2.1.9 WASM deployment; its address is derived from the native
+    sender nonce and checked by a finalized account read after execution."""
+    contract = id.split(".deploy.")[0] + "." + id.split(".deploy.")[1]
+    args = (token,) if second is None else (token, "$address:" + second)
+    return transaction(id, "issuer", "deploy", "deploy", args,
+                       creates="contract", ticker=code, gas_limit=None,
+                       after=(read("account", contract, deployed=True),))
+
+
+def ordinary_async(id, token, function, first, second, first_balance, second_balance):
+    return transaction(id, "issuer", first, "ESDTTransfer", (token, 20, function),
+                       before=(balance("issuer", token, 0, 1000),),
+                       after=(balance("issuer", token, 0, 980),
+                              balance(first, token, 0, first_balance),
+                              balance(second, token, 0, second_balance)))
+
+
+def submission_refusal(*args, **kwargs):
+    """A native API refusal has no canonical transaction, gas or receipt.
+
+    It is retained as a distinct ordinary outcome and compared between arms;
+    a returned hash is a failure of this case, never a fabricated invalid leg.
+    """
+    kwargs["expected_status"] = "invalid"
+    step = transaction(*args, **kwargs)
+    step["kind"] = "submission-refusal"
+    step["required"] = ["request", "submission_error", "before", "after",
+                        "ordered_results", "ordered_logs", "receipt_commitments"]
+    return step
 
 
 def issue(id, ticker, name, method, args, *, supply=None, pre=()):
@@ -367,6 +405,25 @@ def require_genesis_donors(genesis, shard_of):
             ",".join(map(str, missing)))
 
 
+def selected_genesis_donors(genesis, wallets, reserve, funding_fee, shard_of):
+    """Independently bind the exact funders and cumulative per-shard ceiling."""
+    require(isinstance(genesis,list) and len(genesis)>=3 and
+            isinstance(wallets,(tuple,list)) and len(set(wallets))==len(wallets) and
+            type(reserve) is int and reserve>0 and type(funding_fee) is int and funding_fee>0,
+            "selected donor geometry differs")
+    selected={0:genesis[0],1:genesis[1],2:genesis[-1]}
+    require(len({x["address"] for x in selected.values()})==3,
+            "selected donor identities overlap")
+    shard_for={"issuer":0,"same":0,"remote1":1,"remote2":2}
+    require(set(wallets)<=set(shard_for),"selected wallet roster differs")
+    for shard,donor in selected.items():
+        require(shard_of(donor["address"])==shard and
+                amount(donor["balance"]) >=
+                (reserve+funding_fee)*sum(shard_for[w]==shard for w in wallets),
+                "selected donor shard or funding ceiling differs")
+    return {w:selected[shard_for[w]]["address"] for w in wallets}
+
+
 def configure_sp218(config_dir, shard_of):
     require_genesis_donors(json.loads((config_dir / "genesis.json").read_text()), shard_of)
     configure_guardian_delay(config_dir)
@@ -379,9 +436,11 @@ def segment_planning_seconds(steps, wallets, part=None, guardian_delay=GUARDIAN_
     # Reserved time: 20s per native tx including funding, actual
     # guardian waits use native epochs and may fail under the cap.
     # OP05: each role 46s, four reconciliations 24s, close reserve 16s.
-    count = sum(s["kind"] == "transaction" for s in steps)
+    count = sum(s["kind"] in ("transaction", "submission-refusal") for s in steps)
     waits = sum(s["kind"] == "wait" for s in steps)
-    return 20*(count+len(wallets)) + (EPOCH_SECONDS*guardian_delay+40)*waits + (46*len(ROLE_PARTS[part])+40 if part else 0)
+    reassignment = sum(s["kind"] == "reassignment" for s in steps)
+    return (20*(count+len(wallets)) + (EPOCH_SECONDS*guardian_delay+40)*waits +
+            2*EPOCH_SECONDS*reassignment + (46*len(ROLE_PARTS[part])+40 if part else 0))
 
 
 def plan_segment(name, steps, wallets, part=None, wait=False, guardian_delay=GUARDIAN_DELAY):
@@ -389,7 +448,7 @@ def plan_segment(name, steps, wallets, part=None, wait=False, guardian_delay=GUA
     for step in steps:
         for key in ("before", "after", "reads"):
             if key in step:
-                step[key] = [r for r in step[key] if r["kind"] != "account" or r["wallet"] in wallets]
+                step[key] = [r for r in step[key] if r["kind"] != "account" or r["wallet"] in wallets or r["wallet"] in CONTRACTS]
     waits = sum(s["kind"] == "wait" for s in steps)
     require(bool(waits) == wait, "segment guardian wait roster differs")
     estimate = segment_planning_seconds(steps, wallets, part, guardian_delay)
@@ -405,12 +464,26 @@ def segments():
     def add(name, steps, wallets, part=None, wait=False):
         output[name] = plan_segment(name, steps, wallets, part, wait)
     def pick(*ids): return [original[x] for x in ids]
+    add("role-mode-config", [*(dict(id=role,kind="role-mode",role=role) for role in ROLE_SLOTS),
+                             dict(id="selected-config",kind="role-mode",role="selected-config")], WALLETS)
     for suffix, operations, wallets in (
         ("supply", ("roles","mint","burn"), ("issuer",)),
         ("pause", ("pause","unpause"), ("issuer",)),
         ("roles", ("roles_other","roles_remove"), ("issuer","remote1")),
     ):
         add("ac-"+suffix, pick("A","C", *[t+"."+op for t in ("A","C") for op in operations]), wallets)
+    for route, function, expected in (
+        ("async", "transferToSecondContractHalf", (10, 10)),
+        ("refund", "transferToSecondContractRejected", (20, 0)),
+    ):
+        steps=pick("A","C")
+        for label in ("A","C"):
+            token="$token:"+label
+            steps.extend((ordinary_deploy(label+".deploy.second", "second", token),
+                          ordinary_deploy(label+".deploy.first", "first", token, label+".second"),
+                          ordinary_async(label+"."+route, token, function,
+                                         label+".first", label+".second", *expected)))
+        add("ac-contract-"+route, steps, ("issuer",))
     for family in ("NFT","SFT","META","DNFT","DSFT","DMETA","ALLSFT","ALLDNFT","ALLDSFT","ALLDMETA"):
         ids = [family, *[family+"."+x for x in ("roles","create","add","to_remote1","to_remote2","to_same") if family+"."+x in original]]
         add(family.lower()+"-metadata", pick(*ids), WALLETS)
@@ -454,6 +527,43 @@ def segments():
         dict(id="guardian.delayed_activate",kind="wait",
              reads=[read("guardian","same",guarded=False,active="remote1",activated=True)])],
         ("issuer","same","remote1"),wait=True)
+    guarded = lambda **want: read("guardian", "same", **want)
+    add("guardian-constraints-before", [
+        transaction("guard_without_active","same","same","GuardAccount",
+                    expected_status="fail",after=(guarded(guarded=False),)),
+        transaction("constraint.setup","same","same","SetGuardian",
+                    ("$address:issuer","ordinary-constraint"),
+                    after=(guarded(guarded=False,pending="issuer"),)),
+        transaction("guard_before_activation","same","same","GuardAccount",
+                    expected_status="fail",after=(guarded(guarded=False,pending="issuer"),)),
+        dict(id="constraint.activate",kind="wait",reads=[guarded(guarded=False,active="issuer",activated=True)]),
+        submission_refusal("insufficient_guard_gas","same","same","GuardAccount",
+                           gas_limit=1,before=(guarded(guarded=False,active="issuer"),),
+                           after=(guarded(guarded=False,active="issuer"),)),
+    ], ("issuer","same"),wait=True)
+    a = "$token:A"
+    snapshot = [account(w) for w in ("issuer","same","remote1")]
+    snapshot += [balance("issuer",a,0,993),balance("same",a,0,7),
+                 guarded(guarded=True,active="issuer")]
+    add("guardian-constraints-active", [
+        original["A"], transfer("A.pre.same",a,"same",7,1000,0),
+        transaction("constraint.setup","same","same","SetGuardian",
+                    ("$address:issuer","ordinary-constraint"),
+                    after=(guarded(guarded=False,pending="issuer"),)),
+        dict(id="constraint.activate",kind="wait",reads=[guarded(guarded=False,active="issuer",activated=True)]),
+        transaction("constraint.guard","same","same","GuardAccount",
+                    after=(guarded(guarded=True,active="issuer"),)),
+        dict(id="before_constraints",kind="checkpoint",reads=snapshot),
+        submission_refusal("invalid_guardian_signature","same","same","UnGuardAccount",
+                           guardian="issuer",signature_mode="invalid-guardian",
+                           before=(guarded(guarded=True,active="issuer"),),
+                           after=(guarded(guarded=True,active="issuer"),)),
+        submission_refusal("native_relay_constraint","same","remote1","ESDTTransfer",(a,1),
+                           guardian="issuer",relayer="issuer",
+                           before=(guarded(guarded=True,active="issuer"),),
+                           after=(guarded(guarded=True,active="issuer"),)),
+        dict(id="rollback",kind="checkpoint",reads=snapshot),
+    ], ("issuer","same","remote1"),wait=True)
     # Both OP05 parts are selected across restart segments. All checkpoints
     # and histories are strictly within their own package.
     for typ,dest,relayer,part in (("same","same",None,1),("cross","remote1",None,2),("relay","remote2","same",3)):
@@ -464,6 +574,13 @@ def segments():
                    dict(id="cold_restart",kind="restart",role_slots=list(ROLE_PARTS[part]),procedure="OP-05"),
                    dict(id="after_restart",kind="checkpoint",reads=snapshot),
                    transfer("A.post."+typ,a,dest,7,993,7,relayer=relayer)],wallets,part)
+        add("reassignment-"+typ,[original["A"],
+            transfer("A.pre."+typ,a,dest,7,1000,0,relayer=relayer),
+            dict(id="before_reassignment",kind="checkpoint",reads=snapshot),
+            dict(id="reassignment",kind="reassignment",roles=list(ALL_ROLES),
+                 max_epochs=2),
+            dict(id="after_reassignment",kind="checkpoint",reads=snapshot),
+            transfer("A.post."+typ,a,dest,7,993,7,relayer=relayer)],wallets)
     return output
 
 
@@ -499,13 +616,22 @@ def materialize(step, bindings, network):
     sender/guardian/relayer signatures must be supplied by the native runner.
     Gas is the selected network maximum, never a simulated receipt or DRWA fee.
     The actual charged gas/fee must be read and compared, not inferred here."""
-    require(step["kind"] == "transaction", "transaction step required")
+    require(step["kind"] in ("transaction", "submission-refusal"), "transaction step required")
     expected_outcome(step)
     gas = number(network["erd_max_gas_per_transaction"] if step.get("gas_limit") is None else step["gas_limit"])
     require(0 < gas <= number(network["erd_max_gas_per_transaction"]), "ordinary gas limit outside network bounds")
+    if step["function"] == "deploy":
+        require(step["ticker"] in ("first", "second") and
+                "$wasm:"+step["ticker"] in bindings, "sealed ordinary WASM unavailable")
+        code = bindings["$wasm:"+step["ticker"]]
+        require(isinstance(code, str) and re.fullmatch(r"[0-9a-f]+", code) and len(code)%2==0,
+                "sealed ordinary WASM encoding differs")
+        payload = "@".join((code, "0500", "0102", *[wire_arg(x, bindings) for x in step["args"]]))
+    else:
+        payload = "@".join([step["function"], *[wire_arg(x, bindings) for x in step["args"]]])
     return {"sender": bindings["$wallet:"+step["sender"]],
             "receiver": bindings["$wallet:"+step["receiver"]],
-            "data": base64.b64encode("@".join([step["function"], *[wire_arg(x, bindings) for x in step["args"]]]).encode()).decode(),
+            "data": base64.b64encode(payload.encode()).decode(),
             "value": str(resolve(step["value"], bindings)), "chainID": "local-testnet",
             "gasLimit": gas,
             "gasPrice": number(network["erd_min_gas_price"]),
@@ -565,8 +691,13 @@ def projection(read_spec, observed, bindings, *, scheduled_state_lookup=None):
     canonical_block(block, status, shard)
     coordinate = reward_query_coordinate(block, observed.get("rootProof"), account=kind not in ("properties", "meta_roles"),
                                          error="read not anchored to final state", scheduled_state_lookup=scheduled_state_lookup)
-    require(info["hash"] == coordinate["hash"] and info["nonce"] == coordinate["nonce"] and
-            info["rootHash"] == coordinate["rootHash"] and hash64(info["rootHash"]), "read not anchored to final state")
+    require(info.get("hash") == coordinate["hash"],
+            "read not anchored to final state: block hash")
+    # api.BlockInfo omits a zero nonce at genesis; the final block still binds it.
+    require(type(info.get("nonce", 0)) is int and info.get("nonce", 0) == coordinate["nonce"],
+            "read not anchored to final state: block nonce")
+    require(hash64(info.get("rootHash")) and info["rootHash"] == coordinate["rootHash"],
+            "read not anchored to final state: state root")
     token = resolve(read_spec["token"], bindings)
     expect = read_spec["expected"]
     if kind == "account":
@@ -574,6 +705,9 @@ def projection(read_spec, observed, bindings, *, scheduled_state_lookup=None):
         require(val["address"] == bindings["$wallet:"+w], "account address differs")
         number(val["nonce"])
         amount(val["balance"])
+        if expect.get("deployed"):
+            require(w in CONTRACTS and len(native_bytes(val.get("codeHash"))) == 32,
+                    "native ordinary contract code absent")
         return val
     if kind in ("balance", "metadata"):
         val = data["tokenData"]
@@ -925,6 +1059,13 @@ def bind_created(step, observation, bindings):
         require(TOKEN.fullmatch(token) and token.startswith(step["ticker"]+"-") and token not in bindings.values(),
                 "native token identifier differs")
         bindings["$token:"+step["id"]] = token
+    elif step["creates"] == "contract":
+        label=step["id"].replace(".deploy.",".")
+        require(label in CONTRACTS and "$wallet:"+label in bindings and
+                "$address:"+label in bindings and "$shard:"+label in bindings and
+                observation["history"]["sender"] == bindings["$wallet:issuer"] and
+                observation["history"]["receiver"] == bindings["$wallet:deploy"],
+                "derived native ordinary deployment identity differs")
     else:
         token = resolve(step["args"][0], bindings)
         nonces = {int.from_bytes(native_bytes(e["topics"][1]), "big") for e in events if len(e["topics"]) >= 2
@@ -1091,6 +1232,99 @@ def sealed_member(manifest, package, name):
     return data
 
 
+def verify_feature_activation_record(manifest, package, funding):
+    mode = manifest.get("sp218_feature_mode")
+    if mode is None:
+        require("featureActivation" not in funding, "unexpected native feature activation record")
+        return
+    candidate = manifest.get("schema") == "f3-sealed-localnet-manifest-v1"
+    require(candidate or manifest.get("schema") == "sp218-upstream-reference-v1",
+            "selected native feature arm differs")
+    names = ["enableEpochs.toml", "enableRounds.toml"] + (["drwa.toml"] if candidate else [])
+    files = {name: sealed_member(manifest, package, "node/config/" + name).decode()
+             for name in names}
+    selected = feature_config(files, candidate, mode)
+    observed = funding.get("featureActivation")
+    require(type(observed) is dict and observed.get("config") == selected and
+            check_feature_points(mode, selected, observed.get("points")),
+            "selected final feature activation observation absent")
+
+
+def setup_prestate_for_funding(manifest, selected, manifest_hash, funding):
+    """Replay the public U receipt independently of the signed JS runner.
+
+    The receipt is an exact run input. Its raw bytes and digest are retained in
+    the transcript so both the live prefix and later offline replay can check
+    the same issuer nonce/balance and ordinary token-state commitment.
+    """
+    mode = manifest.get("sp218_feature_mode")
+    if mode is None or mode == "disabled":
+        require(mode is None or
+                (manifest.get("sp218_account_mode") == "unmarked" and
+                 manifest.get("schema") in ("f3-sealed-localnet-manifest-v1", "sp218-upstream-reference-v1")),
+                "selected disabled ordinary arm differs")
+        require("setupReceiptRawBase64" not in funding and
+                "setupReceiptSHA256" not in funding,
+                "ordinary path cannot claim U setup")
+        return {name: {"nonce": 0, "balance": "0"} for name in selected["wallets"]}, None
+    require(mode in ("enabled", "disabled") and manifest.get("sp218_account_mode") == "unmarked" and
+            manifest.get("schema") in ("f3-sealed-localnet-manifest-v1", "sp218-upstream-reference-v1"),
+            "selected U setup mode differs")
+    encoded = funding.get("setupReceiptRawBase64")
+    digest = funding.get("setupReceiptSHA256")
+    require(isinstance(encoded, str) and len(encoded) <= 131072 and hash64(digest),
+            "selected U setup receipt bytes absent")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        raise ObservationFailure("selected U setup receipt encoding differs") from None
+    require(len(raw) <= 65536 and hashlib.sha256(raw).hexdigest() == digest,
+            "selected U setup receipt hash differs")
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, "duplicate U setup receipt field")
+            result[key] = value
+        return result
+    try:
+        receipt = json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, UnicodeError):
+        raise ObservationFailure("selected U setup receipt JSON differs") from None
+    reference = manifest["schema"] == "sp218-upstream-reference-v1"
+    native_b = not reference and mode == "enabled"
+    schema = ("sp218-reference-ordinary-prestate-receipt-v1" if reference else
+              "sp218-native-unmarked-setup-receipt-v1" if native_b else
+              "sp218-disabled-ordinary-prestate-receipt-v1")
+    require(type(receipt) is dict and receipt.get("schema") == schema and
+            receipt.get("manifest_sha256") == manifest_hash and
+            receipt.get("segment") == selected["name"] and
+            hash64(receipt.get("ordinary_token_state_sha256")) and
+            (hash64(receipt.get("b_registration_hash")) if native_b else
+             "b_registration_hash" not in receipt) and
+            "holder_decision_hash" not in receipt and "native_profile" not in receipt,
+            "selected U setup receipt identity differs")
+    accounts = receipt.get("ordinary_accounts")
+    require(type(accounts) is dict and set(accounts) == set(selected["wallets"]),
+            "selected U setup account roster differs")
+    for account in accounts.values():
+        require(type(account) is dict and type(account.get("nonce")) is int and
+                0 <= account["nonce"] <= 2**53-1 and
+                type(account.get("balance")) is str and
+                re.fullmatch(r"0|[1-9][0-9]*", account["balance"]),
+                "selected U setup account differs")
+    before, steps = receipt.get("issuer_nonce_before"), receipt.get("setup_steps")
+    require(type(before) is int and 0 <= before <= 2**53-4 and
+            type(steps) is list and len(steps) == 3 and
+            all(type(step) is dict and step.get("id") ==
+                (["01B", "01C", "01D"][i] if native_b else f"ordinary-{i+1}") and
+                step.get("signer") == "issuer" and step.get("nonce") == before+i and
+                hash64(step.get("hash")) for i, step in enumerate(steps)) and
+            (not native_b or steps[2]["hash"] == receipt["b_registration_hash"]) and
+            accounts["issuer"]["nonce"] == before+3,
+            "selected U setup original nonce chain differs")
+    return accounts, receipt["ordinary_token_state_sha256"]
+
+
 def package_bindings(manifest_path, selected, system_address, launcher):
     raw = manifest_path.read_bytes()
     manifest = json.loads(raw)
@@ -1105,6 +1339,74 @@ def package_bindings(manifest_path, selected, system_address, launcher):
 def selected_bindings(raw):
     return {k: bytes.fromhex(v) if k.startswith("$address:") or k == "$metadata_hash" else v
             for k,v in raw.items()}
+
+
+def paired_prestate_projection(row, manifest_bytes, wallets):
+    """Reproject both arms' rooted native account and guardian reads before funding."""
+    manifest = json.loads(manifest_bytes)
+    token_state = row.get("setup_token_state_sha256")
+    require(row.get("kind") == "sp218-prestate" and
+            row.get("manifest_sha256") == hashlib.sha256(manifest_bytes).hexdigest() and
+            row.get("segment") == manifest.get("sp218_observation_segment") and
+            type(row.get("reads")) is list and len(row["reads"]) == 2*len(wallets),
+            "paired native prestate roster differs")
+    bindings = selected_bindings(row["bindings"])
+    result = {}
+    for index, wallet in enumerate(wallets):
+        values = []
+        for offset, kind in enumerate(("account", "guardian")):
+            entry = row["reads"][2*index+offset]
+            spec = entry["spec"]
+            require(spec == {"kind":kind,"wallet":wallet,"token":None,"nonce":None,
+                             "expected":{} if kind == "account" else {"guarded":False}} and
+                    set(entry) == {"spec","observed","projection"},
+                    "paired native prestate read selection differs")
+            actual = projection(spec, entry["observed"], bindings)
+            require(actual == entry["projection"], "paired native prestate projection differs")
+            values.append(actual)
+        account, guardian = values
+        require(type(account) is dict and type(account.get("address")) is str and
+                type(account.get("nonce")) is int and account["nonce"] >= 0 and
+                type(account.get("balance")) is str and
+                guardian.get("guarded") is False,
+                "paired native prestate account or guardian differs")
+        result[wallet] = {"address":account["address"],"nonce":account["nonce"],
+                          "balance":account["balance"],"guardian":guardian}
+    # All selected wallets are new at this boundary. The native ESDT listing
+    # must be empty at exactly each account's independently final coordinate.
+    # Candidate B's zero-supply registration is a protected system record;
+    # any local ordinary balance or role created by it stops the pair.
+    token_reads = row.get("token_reads")
+    require(type(token_reads) is list and len(token_reads) == len(wallets),
+            "paired ordinary token native read roster differs")
+    for index, wallet in enumerate(wallets):
+        item = token_reads[index]
+        account_observed = row["reads"][2*index]["observed"]
+        native = item.get("response") if type(item) is dict else None
+        roles = item.get("roles") if type(item) is dict else None
+        role_status = item.get("role_status") if type(item) is dict else None
+        account_info = account_observed.get("response", {}).get("data", {}).get("blockInfo")
+        require(type(item) is dict and type(native) is dict and item.get("wallet") == wallet and
+                native.get("code") == "successful" and native.get("error") == "" and
+                native.get("data", {}).get("esdts") == {} and
+                native["data"].get("blockInfo") == account_info,
+                "paired ordinary token account state differs")
+        require(type(roles) is dict and roles.get("code") == "successful" and
+                roles.get("error") == "" and roles.get("data", {}).get("roles") == {},
+                "paired ordinary role metachain inventory differs")
+        role_info = roles["data"].get("blockInfo")
+        require(type(role_info) is dict and type(role_info.get("nonce", 0)) is int and
+                role_info.get("nonce", 0) >= 0 and hash64(role_info.get("hash")) and
+                hash64(role_info.get("rootHash")),
+                "paired ordinary role metachain coordinate differs")
+        require(type(role_status) is dict and
+                type(role_status.get("erd_highest_final_nonce")) is int and
+                role_status["erd_highest_final_nonce"] >= role_info.get("nonce", 0),
+                "paired ordinary role metachain finality differs")
+    derived = hashlib.sha256(json.dumps({name: {} for name in sorted(wallets)},
+                                        sort_keys=True,separators=(",", ":")).encode()).hexdigest()
+    require(token_state == derived, "paired ordinary token state commitment differs")
+    return {"accounts": result, "setup_token_state_sha256": derived}
 
 
 def check_guardian_delay(step,row,after,network):
@@ -1241,6 +1543,41 @@ def verify_step(step, row, bindings, network, wallets, guardian_verifier=None):
             "created":{k:v for k,v in bindings.items() if k.startswith(("$token:","$nonce:"))}}
 
 
+def verify_submission_refusal(step, row, bindings, network, wallets):
+    require(step["kind"] == "submission-refusal" and not step["creates"],
+            "not an ordinary submission refusal")
+    request = row["request"]
+    wire = materialize(step, bindings, network)
+    require(all(request.get(key, 0 if key == "options" else None) == value
+                for key, value in wire.items()) and request.get("signature") and
+            type(request.get("nonce")) is int and request["nonce"] >= 0,
+            "refused signed request differs")
+    if step["guardian"]:
+        require(request.get("guardianSignature"), "refused guardian signature absent")
+    if step["relayer"]:
+        require(request.get("relayerSignature"), "refused relayer signature absent")
+    before = compare_reads(step["before"], row["before"], bindings)
+    after = compare_reads(step["after"], row["after"], bindings)
+    require(before[wallets.index(step["sender"])]["nonce"] == request["nonce"] and
+            before == after, "refused ordinary state changed")
+    for prior, later in zip(row["before"], row["after"]):
+        require(number(prior["block"]["nonce"]) <= number(later["block"]["nonce"]) and
+                prior["block"]["shard"] == later["block"]["shard"],
+                "refused readback coordinate regressed")
+    error = row.get("submission_error")
+    require(isinstance(error, dict) and set(error) == {"name", "message", "status"} and
+            all(isinstance(error[key], str) and error[key]
+                for key in ("name", "message")) and
+            type(error["status"]) is int and error["status"] in (400, 422) and
+            not row.get("hash") and not row.get("history") and
+            row.get("ordered_results") == row.get("ordered_logs") ==
+            row.get("receipt_commitments") == [],
+            "submission refusal lacks exact native negative outcome")
+    return {"request": request, "submission_error": error, "before": before,
+            "after": after, "gas": 0, "ordered_results": [],
+            "ordered_logs": [], "receipt_commitments": []}
+
+
 def retained_leg_identity(leg):
     # Finality metrics can advance after restart. The original canonical
     # block, transaction/miniblock, execution header and receipt may not.
@@ -1282,6 +1619,7 @@ def runner_rpc(request):
         return guardian_config_delay(request["config"])
     if cmd == "guardian-coordinate": return guardian_execution_coordinate(request["row"], selected_bindings(request["bindings"]))
     if cmd == "v3-config": return v3_config(request["config"], request["candidate"])
+    if cmd == "feature-config": return feature_config(request["config"], request["candidate"], request["mode"])
     if cmd == "v3-floor": return finalized_v3_floor(request["rows"], request["config"])
     if cmd == "v3-read":
         return verify_v3_read(request["read"], request["config"], request["floor"])
@@ -1293,6 +1631,8 @@ def runner_rpc(request):
         bind_created(request["step"],request["row"],b)
         return {k:v for k,v in b.items() if k.startswith(("$token:","$nonce:"))}
     if cmd == "step": return verify_step(request["step"],request["row"],b,request["network"],request["wallets"])
+    if cmd == "submission-refusal":
+        return verify_submission_refusal(request["step"],request["row"],b,request["network"],request["wallets"])
     if cmd == "retained":
         return revalidate_retained(request["step"], request["previous"], request["actual"], b, request["network"], request["wallets"])
     if cmd == "activation":
@@ -1317,7 +1657,7 @@ def transcript_rows(records, selected, manifest_hash):
     require(records and records[-1]["kind"]=="sp218-segment" and
             records[-1]["status"]=="PASS" and records[-1]["name"]==selected["name"] and
             records[-1]["manifest_sha256"]==manifest_hash, "segment terminal receipt missing")
-    allowed={"sp218-submitted","sp218-funding","sp218-observation","sp218-restart-request","sp218-segment"}
+    allowed={"sp218-submitted","sp218-prestate","sp218-funding","sp218-observation","sp218-restart-request","sp218-segment"}
     if selected.get("finalized_v3"):
         allowed.add("sp218-v3-floor")
         require(records[0]["kind"] == "sp218-v3-floor" and records[0].get("manifest_sha256") == manifest_hash
@@ -1326,6 +1666,9 @@ def transcript_rows(records, selected, manifest_hash):
     require(all(r["kind"] in allowed for r in records), "unknown ordinary transcript row")
     require(sum(r["kind"]=="sp218-segment" for r in records)==1, "duplicate segment result")
     funding=[r for r in records if r["kind"]=="sp218-funding"]
+    prestate=[r for r in records if r["kind"]=="sp218-prestate"]
+    require(len(prestate)<=1 and (not prestate or records.index(prestate[0])<records.index(funding[0])
+            if funding else False), "paired native prestate order differs")
     observed=[r for r in records if r["kind"]=="sp218-observation"]
     require(len(funding)==1 and records.index(funding[0])<records.index(observed[0]) if observed else False,
             "ordinary funding/observation roster missing")
@@ -1481,6 +1824,47 @@ def reward_query_coordinate(block, proof, *, account=False, error="native reward
 V3_CONFIG_FILES = ("enableEpochs.toml", "enableRounds.toml")
 
 
+def feature_config(files, candidate, mode):
+    require(mode in ("enabled", "disabled"), "selected feature mode differs")
+    require(set(files) == set(V3_CONFIG_FILES) | ({"drwa.toml"} if candidate else set()),
+            "selected feature configuration roster differs")
+    activation = v3_config({name: files[name] for name in V3_CONFIG_FILES}, False)
+    if not candidate:
+        return {"arm": "reference", **activation, "enforcement": None}
+    overlay = tomllib.loads(files["drwa.toml"])
+    expected = 2 if mode == "enabled" else 1000000
+    require(type(overlay.get("DRWAEnforcementEnableEpoch")) is int and
+            overlay["DRWAEnforcementEnableEpoch"] == expected and
+            overlay.get("DRWASyntheticLifecycle", {}).get("ClassifiedSyntheticQualification") is True,
+            "selected native feature enforcement differs")
+    return {"arm": "candidate", **activation, "enforcement": expected}
+
+
+def check_feature_points(mode, config, points):
+    require(mode in ("enabled", "disabled") and config.get("epoch") == 2 and
+            config.get("round") == 40 and
+            ((config.get("arm") == "candidate" and
+              config.get("enforcement") == (2 if mode == "enabled" else 1000000)) or
+             (config.get("arm") == "reference" and config.get("enforcement") is None)) and
+            type(points) is list and len(points) == 4,
+            "selected native feature activation inputs differ")
+    for shard, point in zip((0, 1, 2, 4294967295), points):
+        status, block = point.get("status", {}), point.get("block", {})
+        nonce = status.get("erd_highest_final_nonce")
+        require(point.get("shard") == shard and status.get("erd_shard_id") == shard and
+                type(nonce) is int and nonce > 0 and block.get("shard") == shard and
+                block.get("nonce") == nonce and block.get("status") == "on-chain" and
+                hash64(block.get("hash")) and hash64(block.get("stateRootHash")) and
+                type(block.get("epoch")) is int and block["epoch"] >= 0 and
+                type(block.get("round")) is int and block["round"] >= 0,
+                "selected final feature activation coordinate differs")
+        require(mode != "disabled" or config["enforcement"] is None or
+                block["epoch"] < config["enforcement"],
+                "disabled native feature became active")
+    return all(point["block"]["epoch"] >= config["epoch"] and
+               point["block"]["round"] >= config["round"] for point in points)
+
+
 def v3_config(files, candidate):
     # This selector is bound to the existing synthetic template and both
     # arms' matching native activation inputs. The reference has no DRWA TOML.
@@ -1559,7 +1943,106 @@ def check_restart_completion(final, partial, part):
             final["checks"][-1]["id"]=="replacement_shutdown" and
             final["checks"][-1]["status"]=="PASS","complete OP05 replacement shutdown missing")
 
-def verify_segment_steps(selected, observed, bindings, network, wallets, restart_record=None, guardian_verifier=None):
+def role_mode_check(step, row, manifest, network):
+    """Bind each actual role status to its own sealed binary/config member.
+
+    The two arms have different source and config hashes; those hashes are
+    authenticated per arm, while only the native ordinary mode projection is
+    compared between arms.
+    """
+    role = step["role"]
+    require(row.get("role") == role and row.get("binary_sha256") ==
+            manifest["members"]["node/node"]["sha256"], "role binary identity differs")
+    if role == "selected-config":
+        expected = {kind: manifest["members"][f"node/config/config_{kind}.toml"]["sha256"]
+                    for kind in ("observer", "validator")}
+        require(row.get("config_sha256") == expected and
+                row.get("network") == {key: network[key] for key in
+                ("erd_chain_id", "erd_min_gas_price", "erd_max_gas_per_transaction",
+                 "erd_min_transaction_version", "selectedGuardianDelay")},
+                "selected native configuration differs")
+        return {"role": role, "network": row["network"]}
+    require(role in ROLE_SLOTS, "unknown role-mode slot")
+    kind = "observer" if role.startswith("observer") else "validator"
+    require(row.get("config_sha256") ==
+            manifest["members"][f"node/config/config_{kind}.toml"]["sha256"],
+            "role config identity differs")
+    metrics = row.get("metrics")
+    require(isinstance(metrics, dict) and metrics.get("erd_chain_id") == "local-testnet" and
+            metrics.get("erd_is_syncing") == 0 and
+            metrics.get("erd_shard_id") in SHARDS and
+            type(metrics.get("erd_shard_id")) is int, "native role mode unavailable")
+    return {"role": role, "shard": metrics["erd_shard_id"],
+            "chain_id": metrics["erd_chain_id"], "syncing": metrics["erd_is_syncing"]}
+
+
+def validator_placement(role, metrics):
+    require(role in {f"validator{i}" for i in range(8)} and isinstance(metrics, dict),
+            "validator placement unavailable")
+    key = metrics.get("erd_public_key_block_sign")
+    require(metrics.get("erd_node_type") == "validator" and
+            metrics.get("erd_is_syncing") == 0 and isinstance(key, str) and
+            re.fullmatch(r"[0-9a-fA-F]{192}", key), "validator identity unavailable")
+    fields = {name: metrics.get(field) for name, field in (
+        ("epoch", "erd_epoch_number"), ("shard", "erd_shard_id"),
+        ("round", "erd_current_round"), ("nonce", "erd_nonce"),
+        ("final", "erd_highest_final_nonce"))}
+    require(all(type(v) is int and v >= 0 for v in fields.values()) and
+            fields["shard"] in SHARDS and 0 < fields["final"] <= fields["nonce"],
+            "validator placement unavailable")
+    return {"identity": hashlib.sha256(bytes.fromhex(key)).hexdigest(), **fields}
+
+
+def reassignment_check(row):
+    """Require a genuine fixed-topology validator move and OP-10 continuation.
+
+    A placement label alone is never ordinary recovery credit. The same
+    public validator key crosses adjacent epochs, then its new shard observer
+    independently agrees with the validator at a later final block.
+    """
+    before, after = row.get("before"), row.get("after")
+    require(isinstance(before, dict) and isinstance(after, dict) and
+            before and set(before) == set(after), "reassignment role roster differs")
+    previous = {role: validator_placement(role, value) for role, value in before.items()}
+    current = {role: validator_placement(role, value) for role, value in after.items()}
+    require(len({p["identity"] for p in previous.values()}) == len(previous) and
+            len({p["identity"] for p in current.values()}) == len(current),
+            "ambiguous validator identity")
+    changes = {}
+    for role in previous:
+        old, new = previous[role], current[role]
+        require(old["identity"] == new["identity"] and new["epoch"] == old["epoch"]+1 and
+                new["round"] > old["round"], "reassignment is not an adjacent native epoch")
+        if old["shard"] != new["shard"]:
+            changes[role] = (old, new)
+    require(changes, "no native validator reassignment observed")
+    records = row.get("reconciled")
+    require(isinstance(records, list) and len(records) == len(changes) and
+            {record.get("role") for record in records} == set(changes),
+            "reassignment continuation roster differs")
+    for record in records:
+        role = record["role"]
+        new = changes[role][1]
+        latest = validator_placement(role, record.get("validator"))
+        observer = record.get("observer")
+        require(record.get("shard") == new["shard"] and
+                latest["identity"] == new["identity"] and latest["shard"] == new["shard"] and
+                latest["epoch"] >= new["epoch"] and latest["round"] >= new["round"] and
+                isinstance(observer, dict) and observer.get("erd_shard_id") == new["shard"] and
+                observer.get("erd_is_syncing") == 0 and
+                type(observer.get("erd_highest_final_nonce")) is int,
+                "reassigned validator or observer unavailable")
+        common = min(latest["final"], observer["erd_highest_final_nonce"])
+        require(common > new["final"], "reassigned validator did not progress")
+        blocks = (record.get("validator_block"), record.get("observer_block"))
+        require(all(isinstance(block, dict) and
+                    block.get("shard") == new["shard"] and block.get("nonce") == common and
+                    type(block.get("round")) is int and hash64(block.get("hash")) and
+                    hash64(block.get("stateRootHash")) for block in blocks) and
+                blocks[0] == blocks[1], "reassigned observer does not agree at final block")
+    return sorted((role, old["shard"], new["shard"]) for role, (old, new) in changes.items())
+
+def verify_segment_steps(selected, observed, bindings, network, wallets, restart_record=None, guardian_verifier=None, manifest=None):
     require([r["id"] for r in observed] == [step["id"] for step in selected["steps"]], "segment step roster differs")
     results=[];history=[];checkpoint=None;pending={}
     for step,entry in zip(selected["steps"],observed):
@@ -1569,12 +2052,15 @@ def verify_segment_steps(selected, observed, bindings, network, wallets, restart
             result=verify_step(step,row,bindings,network,wallets,guardian_verifier)
             remember_pending(step,result,pending)
             history.append((step,row,original_bindings));results.append((step["id"],result))
+        elif step["kind"]=="submission-refusal":
+            results.append((step["id"],verify_submission_refusal(step,row,bindings,network,wallets)))
         elif step["kind"] in ("checkpoint","wait"):
             value=compare_reads(step["reads"],row["observations"],bindings)
             require(value==row["value"],"ordinary readback projection differs")
             if step["kind"] == "wait": check_activation(step,value,pending,bindings)
-            if step["id"]=="before_restart": checkpoint=value
-            elif step["id"]=="after_restart":
+            if step["id"] in ("before_restart","before_reassignment","before_constraints"):
+                checkpoint=value
+            elif step["id"] in ("after_restart","after_reassignment","rollback"):
                 require(checkpoint==value and len(row["retained"])==len(history),"restart state/history differs")
                 retained = [revalidate_retained(prior_step, previous, actual, original_bindings, network, wallets, guardian_verifier)
                             for (prior_step, previous, original_bindings), actual in zip(history,row["retained"])]
@@ -1586,6 +2072,14 @@ def verify_segment_steps(selected, observed, bindings, network, wallets, restart
             restart_check(row,ROLE_PARTS[selected["op05_part"]])
             require(restart_record is not None,"full OP05 record missing")
             check_restart_completion(restart_record,row,selected["op05_part"])
+        elif step["kind"]=="role-mode":
+            require(manifest is not None,"sealed role-mode manifest missing")
+            results.append((step["id"],role_mode_check(step,row,manifest,network)))
+        elif step["kind"]=="reassignment":
+            require(step["roles"]==list(ALL_ROLES) and
+                    set(row.get("before",{}))=={f"validator{i}" for i in range(8)},
+                    "reassignment selected role roster differs")
+            results.append((step["id"],reassignment_check(row)))
     return results
 
 
@@ -1594,12 +2088,20 @@ def verify_segment_transcript(records, manifest_bytes, launcher, restart_record=
     selected=segment(manifest["sp218_observation_segment"])
     mh=hashlib.sha256(manifest_bytes).hexdigest()
     funding,observed,terminal=transcript_rows(records,selected,mh)
+    prestate=[row for row in records if row.get("kind")=="sp218-prestate"]
+    u_prestate=(manifest.get("sp218_account_mode")=="unmarked" and
+                manifest.get("sp218_feature_mode") is not None)
+    require(len(prestate)==int(u_prestate),"paired native prestate roster differs")
+    if prestate:
+        paired_prestate_projection(prestate[0],manifest_bytes,selected["wallets"])
     require(funding["manifest_sha256"]==mh and funding["segment"]==selected["name"] and
             funding["native_identity"]==manifest["native_package_identity"]["sha256"] and
             funding["binary_sha256"]==manifest["members"]["node/node"]["sha256"] and
             funding["node_commit"]==manifest["node"]["commit"],"ordinary manifest/binary identity differs")
     check_role_status(funding["rolesBefore"]);check_role_status(terminal["rolesAfter"])
     package=Path(manifest["package_root"])
+    verify_feature_activation_record(manifest, package, funding)
+    setup_accounts, setup_token = setup_prestate_for_funding(manifest, selected, mh, funding)
     guardian_verifier = None
     if any(step["id"] == IMMEDIATE_GUARDIAN for step in selected["steps"]):
         guardian_verifier = guardian_verifier_path(package.parent, manifest)
@@ -1650,13 +2152,19 @@ def verify_segment_transcript(records, manifest_bytes, launcher, restart_record=
         require(guardian_config_delay(cfg)==network["selectedGuardianDelay"],
                 "sealed guardian delay differs")
     reserve=(amount(cost)+number(network["erd_max_gas_per_transaction"])*number(network["erd_min_gas_price"]))*(len(selected["steps"])+1)
+    economics=tomllib.loads(sealed_member(manifest,package,"node/config/economics.toml").decode())
+    minimum_gas=max(amount(x["MinGasLimit"]) for x in economics["FeeSettings"]["GasLimitSettings"])
+    funding_fee=minimum_gas*number(network["erd_min_gas_price"])
+    selected_donors=selected_genesis_donors(genesis,wallets,reserve,funding_fee,launcher.p9_shard_of)
     require([x["name"] for x in funding["funding"]]==wallets,"ordinary funding roster differs")
     for w,item in zip(wallets,funding["funding"]):
         row=item["row"];h=row["history"];sh=expected_shards[w]
-        require(h["sender"] in owners and launcher.p9_shard_of(h["sender"])==sh and
+        require(h["sender"]==selected_donors[w] and launcher.p9_shard_of(h["sender"])==sh and
                 h["receiver"]==bindings["$wallet:"+w] and h["sourceShard"]==h["destinationShard"]==sh and
                 h["status"]==row["process_status"]["status"]=="success" and amount(h["value"])==reserve and
-                len(row["canonical_legs"])==1,"same-shard funding differs")
+                len(row["canonical_legs"])==1 and row["request"]["gasLimit"]==minimum_gas and
+                row["request"]["gasPrice"]==number(network["erd_min_gas_price"]),
+                "same-shard funding differs")
         require(row["request"]["sender"]==h["sender"] and row["request"]["receiver"]==h["receiver"] and
                 row["request"]["value"]==h["value"] and row["request"]["signature"],"funding signed request differs")
         commitment=canonical_leg(row["canonical_legs"][0],h["hash"],sh)
@@ -1665,9 +2173,12 @@ def verify_segment_transcript(records, manifest_bytes, launcher, restart_record=
         before=item["before"]["observed"];after=item["after"]["observed"]
         b,a=compare_reads([spec],[before],bindings)[0],compare_reads([spec],[after],bindings)[0]
         check_read_window([before],[after],row["canonical_legs"])
-        require(b["nonce"]==a["nonce"]==0 and amount(b["balance"])==0 and amount(a["balance"])==reserve,
+        expected = setup_accounts[w]
+        require(b["nonce"]==a["nonce"]==expected["nonce"] and
+                amount(b["balance"])==amount(expected["balance"]) and
+                amount(a["balance"])==amount(expected["balance"])+reserve,
                 "fresh funding delta differs")
-    results=verify_segment_steps(selected,observed,bindings,network,wallets,restart_record,guardian_verifier)
+    results=verify_segment_steps(selected,observed,bindings,network,wallets,restart_record,guardian_verifier,manifest)
     # Funding is also ordinary execution, not an ignorable fixture. Compare
     # the actually signed request, native output/fees, receipts and state.
     funding_results=[]
@@ -1681,7 +2192,7 @@ def verify_segment_transcript(records, manifest_bytes, launcher, restart_record=
             "before":compare_reads([account(item["name"])],[item["before"]["observed"]],bindings),
             "after":compare_reads([account(item["name"])],[item["after"]["observed"]],bindings)})
     return {"segment":selected["name"],"wallets":addresses,"network":{k:network[k] for k in ("erd_chain_id","erd_min_gas_price","erd_max_gas_per_transaction","erd_min_transaction_version","selectedGuardianDelay")},
-            "funding":funding_results,"results":results}
+            "setup_token_state_sha256":setup_token,"funding":funding_results,"results":results}
 
 
 def verify_segment_pair(reference, candidate, reference_manifest, candidate_manifest, launcher, reference_restart=None, candidate_restart=None):
@@ -1699,9 +2210,98 @@ def verify_segment_pair(reference, candidate, reference_manifest, candidate_mani
     return compare_segment_results(before, after)
 
 
+def prefix_projection(records, manifest_bytes, launcher, restart_record=None):
+    """Independently project the native prefix before releasing the next step.
+
+    The final transcript verifier still runs on both complete arms; this
+    smaller gate prevents a known paired difference from being followed by a
+    second signed original in either world.
+    """
+    manifest=json.loads(manifest_bytes)
+    selected=segment(manifest["sp218_observation_segment"])
+    mh=hashlib.sha256(manifest_bytes).hexdigest()
+    funding=[r for r in records if r.get("kind")=="sp218-funding"]
+    observed=[r for r in records if r.get("kind")=="sp218-observation"]
+    require(len(funding)==1 and len(observed)<=len(selected["steps"]) and
+            [r.get("id") for r in observed]==[s["id"] for s in selected["steps"][:len(observed)]],
+            "paired prefix roster differs")
+    funding=funding[0]
+    require(funding.get("manifest_sha256")==mh and funding.get("segment")==selected["name"] and
+            funding.get("native_identity")==manifest["native_package_identity"]["sha256"] and
+            funding.get("binary_sha256")==manifest["members"]["node/node"]["sha256"] and
+            funding.get("node_commit")==manifest["node"]["commit"],
+            "paired prefix manifest/binary differs")
+    check_role_status(funding["rolesBefore"])
+    package=Path(manifest["package_root"])
+    verify_feature_activation_record(manifest, package, funding)
+    setup_accounts, setup_token = setup_prestate_for_funding(manifest, selected, mh, funding)
+    genesis=json.loads(sealed_member(manifest,package,"node/config/genesis.json"))
+    nodes=json.loads(sealed_member(manifest,package,"node/config/nodesSetup.json"))
+    cost=tomllib.loads(sealed_member(manifest,package,"node/config/systemSmartContractsConfig.toml").decode())["ESDTSystemSCConfig"]["BaseIssuingCost"]
+    bindings=selected_bindings(funding["bindings"])
+    wallets=selected["wallets"]
+    addresses=[bindings["$wallet:"+w] for w in wallets]
+    require(len(set(addresses))==len(wallets) and bindings["$issue_cost"]==cost and
+            bindings["$metadata_hash"]==hashlib.sha256(b"ordinary metadata").digest(),
+            "paired prefix wallet/issue operands differ")
+    expected_shards={"issuer":0,"same":0,"remote1":1,"remote2":2}
+    for w,a in zip(wallets,addresses):
+        require(launcher.p9_bech32_decode(a)==bindings["$address:"+w] and
+                launcher.p9_shard_of(a)==bindings["$shard:"+w]==expected_shards[w],
+                "paired prefix signer shard differs")
+    for stake in (funding["stakeBefore"],funding["stakeAfter"]):
+        check_stake_evidence(stake,addresses,genesis,nodes,launcher)
+    network=funding["network"]
+    require(network["erd_chain_id"]=="local-testnet","paired prefix chain differs")
+    reserve=(amount(cost)+number(network["erd_max_gas_per_transaction"])*number(network["erd_min_gas_price"]))*(len(selected["steps"])+1)
+    economics=tomllib.loads(sealed_member(manifest,package,"node/config/economics.toml").decode())
+    minimum_gas=max(amount(x["MinGasLimit"]) for x in economics["FeeSettings"]["GasLimitSettings"])
+    funding_fee=minimum_gas*number(network["erd_min_gas_price"])
+    selected_donors=selected_genesis_donors(genesis,wallets,reserve,funding_fee,launcher.p9_shard_of)
+    require([x["name"] for x in funding["funding"]]==wallets,"paired prefix funding roster differs")
+    funding_results=[]
+    for w,item in zip(wallets,funding["funding"]):
+        row=item["row"];history=row["history"];shard=expected_shards[w]
+        require(history["sender"]==selected_donors[w] and
+                launcher.p9_shard_of(history["sender"])==shard and
+                history["receiver"]==bindings["$wallet:"+w] and
+                history["sourceShard"]==history["destinationShard"]==shard and
+                history["status"]==row["process_status"]["status"]=="success" and
+                amount(history["value"])==reserve and len(row["canonical_legs"])==1 and
+                row["request"]["gasLimit"]==minimum_gas and
+                row["request"]["gasPrice"]==number(network["erd_min_gas_price"]),
+                "paired prefix funding differs")
+        before=compare_reads([account(w)],[item["before"]["observed"]],bindings)
+        after=compare_reads([account(w)],[item["after"]["observed"]],bindings)
+        expected = setup_accounts[w]
+        require(before[0]["nonce"]==after[0]["nonce"]==expected["nonce"] and
+                amount(before[0]["balance"])==amount(expected["balance"]) and
+                amount(after[0]["balance"])==amount(expected["balance"])+reserve,
+                "paired prefix funding state differs")
+        funding_results.append({"name":w,"request":row["request"],
+            "history":{k:history.get(k) for k in ("hash","status","returnMessage","gasUsed","fee",
+                "initiallyPaidFee","receipt","sender","receiver","nonce","data","value")},
+            "ordered_results":row["ordered_results"],"ordered_logs":row["ordered_logs"],
+            "receipt_commitments":row["receipt_commitments"],"before":before,"after":after})
+    guardian_verifier=None
+    if any(s["id"]==IMMEDIATE_GUARDIAN for s in selected["steps"][:len(observed)]):
+        guardian_verifier=guardian_verifier_path(package.parent,manifest)
+    selected_prefix={**selected,"steps":selected["steps"][:len(observed)]}
+    results=verify_segment_steps(selected_prefix,observed,bindings,network,wallets,
+                                 restart_record,guardian_verifier,manifest)
+    return {"segment":selected["name"],"wallets":addresses,
+            "network":{k:network[k] for k in ("erd_chain_id","erd_min_gas_price",
+                "erd_max_gas_per_transaction","erd_min_transaction_version",
+                "selectedGuardianDelay")},
+            "setup_token_state_sha256":setup_token,"funding":funding_results,"results":results}
+
+
 def compare_segment_results(before, after):
     for key in ("segment","wallets","network","funding","results"):
-        require(before[key]==after[key],"matched ordinary segment equivalence differs: "+key)
+        require(key in before and key in after and before[key]==after[key],
+                "matched ordinary segment equivalence differs: "+key)
+    require(before.get("setup_token_state_sha256")==after.get("setup_token_state_sha256"),
+            "matched ordinary setup token state differs")
     return True
 
 def main():
