@@ -1,3 +1,0 @@
-RED: pre-fix checker has no native capacity admission guard
-GREEN: current enabled export refused before launch: native setup gas exceeds selected epoch-2 metachain capacity
-GREEN: disabled ordinary-only case carries no native setup gas
