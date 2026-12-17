@@ -25,6 +25,9 @@ sys.path.insert(0,sys.argv[1])
 from frozen_operator_manifest import verify_frozen_operator
 verify_frozen_operator(sys.argv[2])
 PYVERIFY
+# Refuse before any launch view if the pinned node launcher would refuse this package at start (also for packages
+# sealed before this check existed).
+bash "$here/start-record-check.sh" "$a"
 digest=$(sha256sum "$m" | cut -d' ' -f1)
 native=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["native_package_identity"]["sha256"])' "$m")
 case "$mode" in

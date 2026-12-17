@@ -49,7 +49,8 @@ class OP10Tests(unittest.TestCase):
 
     def seal(self, mode=None, **extra):
         env = dict(os.environ, DRWA_SP2_13_PROCEDURES="op10", DRWA_SP2_13_OP05_PART="",
-                   DRWA_ORDINARY_TRANSACTIONS="0", DRWA_LIFECYCLE_PROOF="0") | extra
+                   DRWA_ORDINARY_TRANSACTIONS="0", DRWA_LIFECYCLE_PROOF="0",
+                   DRWA_NATIVE_HISTORY_BYTES="8388608", DRWA_NATIVE_HISTORY_ENTRIES="32768") | extra
         return subprocess.run([sys.executable, str(HERE / "seal-package.py"), str(self.root), str(self.root), *([mode] if mode else [])],
                               env=env, capture_output=True, text=True)
 

@@ -39,6 +39,10 @@ def execute(plan, manifest, io, root, collector=op01):
     require(not root.exists() and not root.is_symlink(),
             'previous U original may have been submitted')
     root.mkdir(mode=0o700)
+    # C-META01: the OP01 enforcement gate itself (same function), before any
+    # material read or signature: every shard and the metachain show N
+    # consecutive committed V3 blocks of enforced epochs, or nothing is sent.
+    op01.await_enforcement(io,manifest,root)
     # The assembly is an immutable launch input. Every generated marker and
     # collector byte belongs to the pair's writable evidence tree.
     attempts=root/'ATTEMPTS'

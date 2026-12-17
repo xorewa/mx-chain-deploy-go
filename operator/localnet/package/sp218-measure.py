@@ -40,8 +40,8 @@ SCHEMA = MARK + "-sp218-runtime-v1"
 SEGMENT = "guardian-delayed-activation"
 PINS = ("candidate", "reference")
 # Exact joined sources; any change must be re-reviewed before reuse.
-PREPARE_SHA256 = "0a05f5b3a24517568e33318fc132478264e69a729b1f6e61c1511cc641a99140"
-SEAL_SHA256 = "ae14f18f4b6f833f5202a024e88b7a61d038ec42d64dd25937ca011f2eea01e3"
+PREPARE_SHA256 = "096e915218e2a15d85646a4cec10dcd69521d85e15b57f44112ac9c97a138d23"
+SEAL_SHA256 = "a7bc95617c2566275462f698134a7bc932e5a2dd047a7dba17d417e2bbff24e7"
 PREPARE_CUT = 'PYTHONDONTWRITEBYTECODE=1 python3 "$here/seal-package.py" "$a" "$a/pinned/node-source" "$mode"\n'
 SEAL_CUT = "# Package-relative frozen operator, outside package to avoid recursive identity.\n"
 RELEASE = "/opt/original-generation-release"
@@ -164,6 +164,8 @@ def prepare_candidate(dest, node, proxy, proxy_commit, material, material_commit
            "measurement_tool_sha256": digest(dest / "sp218-measure.py"),
            "sources": {"prepare.sh": PREPARE_SHA256, "seal-package.py": SEAL_SHA256}}
     write_record(dest / "manifest.json", man)
+    # The pinned node launcher's start-time refusals on this startup record, before any measurement launch.
+    subprocess.run(["bash", str(HERE / "start-record-check.sh"), str(dest)], check=True)
     print("MEASUREMENT-ONLY candidate prepared:", digest(dest / "manifest.json"))
 
 

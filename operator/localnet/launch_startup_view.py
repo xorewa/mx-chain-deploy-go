@@ -1261,6 +1261,37 @@ def d16_role_grant_issuance(man, digest, mode, facts, roles, record, issued):
         return result | {"status": "UNAVAILABLE", "published_grant_count": None, "role_grants": None}
 
 
+OP01_ATTEMPTS = "p7-op01-attempts"
+
+
+def op01_attempt_journal(man, assembly):
+    """OP01 only: the runner's no-rebroadcast journal lies beside (never in) the sealed
+    package. Provision it on the host and mount it writable at the same path over the
+    otherwise read-only assembly; refuse a launch of an assembly that already has an entry."""
+    if "p7/op01-runner.py" not in man.get("members", {}):
+        return []
+    journal = Path(assembly) / OP01_ATTEMPTS
+    if journal.is_symlink() or (journal.exists() and not journal.is_dir()):
+        raise SystemExit("OP01 attempt journal is not a directory: " + str(journal))
+    journal.mkdir(mode=0o700, exist_ok=True)
+    if any(journal.iterdir()):
+        raise SystemExit("previous OP01 original may have been submitted; this assembly is not launched again")
+    return ["--bind", str(journal), str(journal)]
+
+
+def namespace_argv(env, root, work, role_mounts, ro_files, adm, journal_binds, plan):
+    """The one launch-view mount layout: everything read-only except the package root,
+    the fresh work directory, the role stores/writer leaves and the OP01 journal."""
+    argv = ["/usr/bin/bwrap", "--die-with-parent", "--new-session", "--unshare-all", "--cap-drop", "ALL", "--clearenv"]
+    for k, v in env.items(): argv += ["--setenv", k, v]
+    argv += ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+             "--bind", str(root), str(root), "--bind", str(work), str(work), *role_mounts, *journal_binds]
+    for f in ro_files: argv += ["--ro-bind", f, f]
+    argv += ["--tmpfs", "/opt", "--ro-bind", str(adm), RELEASE, "--remount-ro", "/opt",
+             "--chdir", str(root), "--", "/usr/bin/python3", "-I", "-B", "-c", INNER, str(plan)]
+    return argv
+
+
 def main():
     manifest_path, digest, work, mode, *rest = sys.argv[1:]
     raw = Path(manifest_path).read_bytes()
@@ -1300,6 +1331,7 @@ def main():
     else:
         raise SystemExit(__doc__)
     client_source = private_lifecycle_source(man, manifest_path, digest, mode)
+    journal_binds = op01_attempt_journal(man, Path(manifest_path).resolve(strict=True).parent)
     work = Path(work); os.umask(0o077); work.mkdir()          # must be fresh
     adm = work / "admission"; adm.mkdir(); staging = work / "grant-staging"; staging.mkdir()
     (adm / "operator.json").write_text(json.dumps({"mode": "original", "startup_anchor": anchor, "overlay": overlay}) + "\n")
@@ -1420,15 +1452,10 @@ exit $rc
     env = {"PATH": path, "LC_ALL": "C.UTF-8", "HOME": str(work), "TERM": "xterm"} | env_m
     if mode == "session" and "node_build_selection" in man:
         env["DRWA_TMUX_PANE_STATE"] = str(work / "pane-state")
-    argv = ["/usr/bin/bwrap", "--die-with-parent", "--new-session", "--unshare-all", "--cap-drop", "ALL", "--clearenv"]
-    for k, v in env.items(): argv += ["--setenv", k, v]
-    argv += ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
-             "--bind", str(root), str(root), "--bind", str(work), str(work), *role_mounts]
-    for f in ro_files: argv += ["--ro-bind", f, f]
-    argv += ["--tmpfs", "/opt", "--ro-bind", str(adm), RELEASE, "--remount-ro", "/opt",
-             "--chdir", str(root), "--", "/usr/bin/python3", "-I", "-B", "-c", INNER, str(work / "plan.json")]
+    argv = namespace_argv(env, root, work, role_mounts, ro_files, adm, journal_binds, work / "plan.json")
     (work / "COMMAND.json").write_text(json.dumps({"argv": argv, "manifest": {"path": manifest_path, "sha256": digest},
                                                    "mode": mode, "read_only_file_mounts": ro_files, "admission": RELEASE,
+                                                   "writable_journal_mounts": journal_binds,
                                                    "roles": roles, "facts": facts,
                                                    "operator_window_check": window_record,
                                                    "p9_addresses": p9_record}, indent=1) + "\n")

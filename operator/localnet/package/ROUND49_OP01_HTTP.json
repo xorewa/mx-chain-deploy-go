@@ -1,7 +1,7 @@
 {
   "node_commit": "8fc4787aa65859ea1ecdd56529a3898854da8f7d",
   "proxy_commit": "77e21eb598b1d87f507ab5edc108c06d30339fd5",
-  "callsite_sha256": "a50057c366af02362e424f44c98d17fb74638f00a54f2c8ef8ca04106d3d8ed3",
+  "callsite_sha256": "62c25533cb7ea9bea362719e263fa6f62db11e6a7c165d21dae4969c1d704e5e",
   "source_sha256": {
     "node/api/groups/addressGroup.go": "abcc15d9278b4cae1299f91e45157f6136a4cce0ba8d25148bb6170a3301c679",
     "node/api/groups/blockGroup.go": "b9bc385155ca91b7bd1c1067b061361e721b32c2f47a9f7988ebaeafcd3b5076",
@@ -22,7 +22,7 @@
     ["node", "GET", "/proof/root-hash/:roothash/address/:address", "", "proof:hex-string-array,value:hex-string"],
     ["node", "GET", "/proof/root-hash/:roothash/address/:address/key/:key", "", "proofs:object,proofs.mainProof:hex-string-array,proofs.dataTrieProof:hex-string-array,value:hex-string,dataTrieRootHash:hex-string"],
     ["node", "POST", "/proof/verify", "", "ok:boolean"],
-    ["node", "GET", "/block/by-nonce/:nonce", "withTxs,withLogs", "block:object,block.hash:hex-string,block.nonce:integer,block.stateRootHash:hex-string,block.accumulatedFees:optional-decimal-string"],
+    ["node", "GET", "/block/by-nonce/:nonce", "withTxs,withLogs", "block:object,block.hash:hex-string,block.nonce:integer,block.stateRootHash:hex-string,block.accumulatedFees:optional-decimal-string,block.shard:integer,block.epoch:integer,block.round:integer,block.lastExecutionResult:optional-object(V3 headers only)"],
     ["node", "GET", "/block/by-hash/:hash", "withTxs", "block:object,block.hash:hex-string,block.nonce:integer,block.stateRootHash:hex-string,block.accumulatedFees:optional-decimal-string"],
     ["node", "GET", "/internal/raw/metablock/by-hash/:hash", "", "block:base64-string"],
     ["node", "GET", "/internal/raw/shardblock/by-hash/:hash", "", "block:base64-string"],

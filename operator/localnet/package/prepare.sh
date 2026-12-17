@@ -262,8 +262,9 @@ if [[ "$p7_runner" == 1 ]]; then
  cp "$here/p7-native-runner.py" "$pkg/p7/native-runner.py"
  cp "$here/p7-campaign-runner.py" "$pkg/p7/campaign-runner.py"
  cp "$here/p7-static-review.py" "$pkg/p7/p7-static-review.py"
+ # The DRWA enforcement gate of every DRWA sender (campaign, native, OP01): sealed in every P7 package.
+ cp "$here/p7-op01-runner.py" "$pkg/p7/op01-runner.py"
  if [[ "$p7_op01_four_step" == 1 ]]; then
-  cp "$here/p7-op01-runner.py" "$pkg/p7/op01-runner.py"
   cp "$here/p7-op01-compose.py" "$pkg/p7/op01-compose.py"
   cp "$here/p7-op01-exact-tuple.py" "$pkg/p7/op01-exact-tuple.py"
   cp "$here/OP01_PRESEAL_TEMPLATE.json" "$pkg/p7/op01-preseal-template.json"
@@ -474,45 +475,10 @@ if [[ "$p7_op01_four_step" == 1 ]]; then
  fi
 fi
 PYTHONDONTWRITEBYTECODE=1 python3 "$here/seal-package.py" "$a" "$a/pinned/node-source" "$mode"
-# Before reporting static seal completion, run the package-bound ordinary
-# owning readers over the exact generated public files. Retain the receipt
-# beside (never in) the immutable package. Failure aborts this assembly.
-manifest_digest=$(sha256sum "$a/manifest.json" | cut -d' ' -f1)
-receipt_tmp=$(mktemp "$a/.public-loader-receipt-XXXXXXXX")
-trap 'rm -f -- "$receipt_tmp"' EXIT
-"$pkg/filegen/filegen" public-loader-receipt "$a/manifest.json" "$manifest_digest" >"$receipt_tmp"
-mv "$receipt_tmp" "$a/public-loader-receipt.json"
-trap - EXIT
-# Native generator topology validation alone does not parse the genesis
-# accounts, and the copied final nodesSetup may differ from the generator
-# output. Use the same existing read-only filegen entrypoint on each public
-# output directory under both actual role configurations. Use the original
-# generated override selections, never guessed geometry. No native startup
-# preflight, key loads or network/ledger operation is involved.
-output_receipt_tmp=$(mktemp "$a/.public-output-owners-XXXXXXXX")
-trap 'rm -f -- "$output_receipt_tmp"' EXIT
-(
- source "$LOCAL_OVERRIDES"
- printf 'manifest_sha256=%s\n' "$manifest_digest"
- for role in validator observer; do
-  for directory in filegen/output node/config; do
-   if ! "$pkg/filegen/filegen" --validate-only \
-        --node-config "$cfg/config_$role.toml" \
-        --epoch-config "$cfg/enableEpochs.toml" --economics-config "$cfg/economics.toml" \
-        --output-rollback-epoch "$OUTPUT_ROLLBACK_EPOCH" --num-of-shards "$SHARDCOUNT" \
-        --num-of-nodes-in-each-shard "$SHARD_VALIDATORCOUNT" --consensus-group-size "$SHARD_CONSENSUS_SIZE" \
-        --num-of-metachain-nodes "$META_VALIDATORCOUNT" --metachain-consensus-group-size "$META_CONSENSUS_SIZE" \
-        --round-duration "$ROUND_DURATION_IN_MS" --hysteresis "$HYSTERESIS" \
-        --output-directory "$pkg/$directory" >/dev/null 2>&1; then
-    printf 'ordinary public output loader failed: %s %s\n' "$role" "$directory" >&2
-    exit 1
-   fi
-   printf '%s %s: PASS\n' "$role" "$directory"
-  done
- done
-) >"$output_receipt_tmp"
-mv "$output_receipt_tmp" "$a/public-output-owners.txt"
-trap - EXIT
+# Before reporting static seal completion, produce every manifest-bound public
+# receipt through its one owning producer (shared with every reseal); it also
+# runs the slot-free static seal check. Failure aborts this assembly.
+bash "$here/public-receipts.sh" "$a"
 # Owner203: static seal only. Completion re-verifies this exact seal and
 # applies the original inclusive wall-clock guard before operator preflight.
 PYTHONDONTWRITEBYTECODE=1 python3 "$here/staged-window.py" seal-only "$a"

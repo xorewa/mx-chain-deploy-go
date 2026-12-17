@@ -301,6 +301,41 @@ def verify_op01_breg(plan, manifest, receipt_hash, observed):
     observed["observer_final_nonce"] = metrics["erd_highest_final_nonce"]
 
 
+def drwa_enforcement_gate(manifest=None):
+    """The OP01 runner's enforcement gate, beside this file (package or source name).
+
+    In the sealed package layout (p7/op01-runner.py) the bytes must be the sealed member."""
+    here = Path(__file__).resolve().parent
+    for name in ("op01-runner.py", "p7-op01-runner.py"):
+        source = here / name
+        if source.is_file() and not source.is_symlink():
+            if name == "op01-runner.py" and manifest is not None:
+                raw = source.read_bytes()
+                require(manifest.get("members", {}).get("p7/op01-runner.py") ==
+                        {"sha256": digest(raw), "bytes": len(raw)},
+                        "DRWA enforcement gate is not the sealed member; nothing submitted")
+            spec = importlib.util.spec_from_file_location("p7_op01_enforcement_gate", source)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    raise ValueError("DRWA enforcement gate unavailable; nothing submitted")
+
+
+def await_drwa_enforcement(root, manifest, run_root):
+    """C-META01: never submit a DRWA original before every shard and the metachain
+    show the enforced, consecutive V3 blocks the OP01 runner requires."""
+    gate = drwa_enforcement_gate(manifest)
+
+    class EnforcementIO:
+        def observe(self, selected_manifest, role, path):
+            return observer_request(selected_manifest, role, path)
+
+        def enforcement_requirement(self, selected_manifest):
+            return gate.enforcement_requirement(root, selected_manifest)
+
+    return gate.await_enforcement(EnforcementIO(), manifest, run_root)
+
+
 def run(root, manifest, plan_sha, row, run_root, authority_file, authority_sha,
         plan=None):
     require(HASH.fullmatch(authority_sha), "authority packet SHA-256 required")
@@ -327,6 +362,9 @@ def run(root, manifest, plan_sha, row, run_root, authority_file, authority_sha,
                 prior.get("capture_sha256") == digest(prior_raw),
                 "preceding operation has not passed")
         prior_captures["OP" + old] = json.loads(prior_raw)
+    if any(step["kind"] == "submit" for step in row["steps"]):
+        # Before any attempt marker: a refused gate leaves nothing to resubmit.
+        await_drwa_enforcement(root, manifest, run_root)
     attempts = root / "p7-campaign-attempts"
     attempts.mkdir(mode=0o700, exist_ok=True)
     with (attempts / ("OP" + row["id"] + ".json")).open("x") as f:

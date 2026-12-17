@@ -16,7 +16,10 @@ def load(name,file):
     mod=importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); return mod
 
 def run(script,*args,stdin=None):
-    return subprocess.run([sys.executable,str(HERE/script),*map(str,args)],input=stdin,capture_output=True)
+    env = os.environ.copy()
+    if script == 'seal-package.py':
+        env.update(DRWA_NATIVE_HISTORY_BYTES='8388608', DRWA_NATIVE_HISTORY_ENTRIES='32768')
+    return subprocess.run([sys.executable,str(HERE/script),*map(str,args)],input=stdin,capture_output=True,env=env)
 
 class PackageTests(unittest.TestCase):
     def setUp(self):
@@ -266,6 +269,50 @@ Round = 440
         self.assertNotEqual(result.returncode,0)
         self.assertIn('requires a regular input and SHA-256 pin',result.stderr)
 
+    def test_native_history_selection_refuses_every_non_admitted_statement(self):
+        """seal-package.py accepts only the operator-stated X65 R2 pair (owner entry 254); anything else refuses
+        before any startup record, role setting or manifest is written."""
+        from test_native_vm_artifacts import fixture_artifacts
+        fixture_artifacts(self.root/'fixture-modules',self.pkg/'native-vm')
+        self.config_fixture()
+        (self.cfg/'initial-programme.bin').write_bytes(b'test fixture not native')
+        (self.cfg/'nodesSetup.json').write_text('{"startTime":1500000000}')
+        for p in ('node/node','node/termui','seednode/seednode','proxy/proxy','filegen/filegen'):
+            f=self.pkg/p; f.parent.mkdir(exist_ok=True); f.write_bytes(b'test fixture')
+        src=self.root/'sources.json'; src.write_text(json.dumps({x:{'commit':'a'*40,'tree':'b'*40} for x in ('node','deploy','proxy','material')}))
+        r=run('make-profile.py',self.pkg,src); self.assertEqual(r.returncode,0,r.stderr)
+        (self.cfg/'deployment-identity.bin').write_bytes(b'fixture not native')
+        for f in ('monitor.py','monitor.sh'):
+            (self.root/f).write_text('fixture')
+        differs='ValueError: NativeHistory selection differs from the X65 R2 admission (entry 254)\n'
+        missing='ValueError: every role needs admitted NativeHistory Bytes and Entries\n'
+        cases={
+            'non-admitted pair': ({'DRWA_NATIVE_HISTORY_BYTES':'8388609','DRWA_NATIVE_HISTORY_ENTRIES':'32768'},differs),
+            'other entries': ({'DRWA_NATIVE_HISTORY_BYTES':'8388608','DRWA_NATIVE_HISTORY_ENTRIES':'32767'},differs),
+            'swapped pair': ({'DRWA_NATIVE_HISTORY_BYTES':'32768','DRWA_NATIVE_HISTORY_ENTRIES':'8388608'},differs),
+            'only bytes': ({'DRWA_NATIVE_HISTORY_BYTES':'8388608'},missing),
+            'only entries': ({'DRWA_NATIVE_HISTORY_ENTRIES':'32768'},missing),
+            'zero bytes': ({'DRWA_NATIVE_HISTORY_BYTES':'0','DRWA_NATIVE_HISTORY_ENTRIES':'32768'},missing),
+            'negative entries': ({'DRWA_NATIVE_HISTORY_BYTES':'8388608','DRWA_NATIVE_HISTORY_ENTRIES':'-32768'},missing),
+            'not decimal': ({'DRWA_NATIVE_HISTORY_BYTES':'0x800000','DRWA_NATIVE_HISTORY_ENTRIES':'32768'},missing),
+            'empty values': ({'DRWA_NATIVE_HISTORY_BYTES':'','DRWA_NATIVE_HISTORY_ENTRIES':''},missing),
+        }
+        before={p:p.read_bytes() for p in self.cfg.iterdir() if p.is_file()}
+        for name,(selected,message) in cases.items():
+            with self.subTest(name):
+                env={k:v for k,v in os.environ.items() if not k.startswith('DRWA_NATIVE_HISTORY_')}|selected
+                refused=subprocess.run([sys.executable,str(HERE/'seal-package.py'),str(self.root),str(self.root)],
+                                       capture_output=True,text=True,env=env)
+                self.assertNotEqual(refused.returncode,0)
+                self.assertTrue(refused.stderr.endswith(message),refused.stderr)
+                self.assertFalse((self.cfg/'drwa-startup-record.json').exists())
+                self.assertFalse((self.root/'manifest.json').exists())
+                self.assertEqual({p:p.read_bytes() for p in self.cfg.iterdir() if p.is_file()},before)
+        # The admitted pair, stated exactly, seals and writes it to every role.
+        r=run('seal-package.py',self.root,self.root); self.assertEqual(r.returncode,0,r.stderr)
+        selected=__import__('tomllib').loads((self.cfg/'drwa-startup-record.json').read_text())
+        self.assertEqual([role['NativeHistory'] for role in selected['Roles']],[{'Bytes':8388608,'Entries':32768}]*12)
+
     def test_profile_reproducible_from_same_generated_inputs_and_seal(self):
         from test_native_vm_artifacts import fixture_artifacts
         inventory=fixture_artifacts(self.root/'fixture-modules',self.pkg/'native-vm')
@@ -322,11 +369,22 @@ Round = 440
         self.assertNotEqual(refused.returncode,0)
         self.assertIn(b'DRWA active storage width differs',refused.stderr)
         main.write_text(original)
+        no_history = os.environ.copy()
+        no_history.pop('DRWA_NATIVE_HISTORY_BYTES', None)
+        no_history.pop('DRWA_NATIVE_HISTORY_ENTRIES', None)
+        missing = subprocess.run([sys.executable, str(HERE/'seal-package.py'), str(self.root), str(self.root)],
+                                 capture_output=True, text=True, env=no_history)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn('every role needs admitted NativeHistory', missing.stderr)
+        self.assertNotIn('DRWADeploymentIdentity', (self.cfg/'config_validator.toml').read_text())
         r=run('seal-package.py',self.root,self.root); self.assertEqual(r.returncode,0,r.stderr)
         manifest=json.loads((self.root/'manifest.json').read_text())
         records=b''.join(v['sha256'].encode()+b'  ./'+k.encode()+b'\0' for k,v in sorted(manifest['members'].items()))
         self.assertEqual(manifest['native_package_identity']['sha256'],hashlib.sha256(records).hexdigest())
         self.assertEqual(len(manifest['roles']),12)
+        selected = __import__('tomllib').loads((self.cfg/'drwa-startup-record.json').read_text())
+        self.assertEqual([role['NativeHistory'] for role in selected['Roles']],
+                         [{'Bytes':8388608,'Entries':32768}] * 12)
         for entry in inventory['modules'].values():
             for path, identity in entry['members'].items():
                 self.assertEqual(manifest['members']['native-vm/'+path],identity)
@@ -435,7 +493,8 @@ Round = 440
         r=run('make-profile.py',self.pkg,src); self.assertEqual(r.returncode,0,r.stderr)
         validator=(self.cfg/'config_validator.toml').read_bytes()
         def seal(selection,op05_part=part):
-            env=dict(os.environ,DRWA_SP2_13_PROCEDURES=selection,DRWA_SP2_13_OP05_PART=op05_part)
+            env=dict(os.environ,DRWA_SP2_13_PROCEDURES=selection,DRWA_SP2_13_OP05_PART=op05_part,
+                     DRWA_NATIVE_HISTORY_BYTES='8388608',DRWA_NATIVE_HISTORY_ENTRIES='32768')
             return subprocess.run([sys.executable,str(HERE/'seal-package.py'),str(self.root),str(self.root)],
                                   capture_output=True,text=True,env=env)
         def manifest():
@@ -1020,14 +1079,80 @@ Round = 440
             self.assertEqual(m.main(),1)
             child.assert_not_called()
 
-    def test_runner_scheduling_waits_for_observed_valid_post_gate_timestamp(self):
-        m=load('lifecycle_clock','lifecycle/lifecycle-proof.py')
-        profile={'enforcementEpoch':2,'enforcementRound':40}
-        deadline=1796152514000
-        clock={'erd_epoch_number':2,'erd_current_round':41,'erd_block_timestamp_ms':1796152310000000}
-        self.assertFalse(m.gateway_window_ready(clock,profile,deadline))
-        self.assertTrue(m.gateway_window_ready(clock|{'erd_block_timestamp_ms':1796152315800},profile,deadline))
-        self.assertFalse(m.gateway_window_ready(clock|{'erd_block_timestamp_ms':1796152315800,'erd_current_round':39},profile,deadline))
+    def lifecycle_gate_fixture(self, epoch, final=400, profile_epoch=2):
+        """Sealed lifecycle assembly with the OP01 gate as a runtime member."""
+        import shutil
+        shutil.copy(HERE/'p7-op01-runner.py', self.root/'p7-op01-runner.py')
+        (self.root/'lifecycle-runtime.sha256').write_text(
+            hashlib.sha256((self.root/'p7-op01-runner.py').read_bytes()).hexdigest()+'  p7-op01-runner.py\n')
+        raw=json.dumps({'lifecycle':{'enforcementEpoch':profile_epoch,'enforcementRound':40,
+                                     'runtimeMilliseconds':600000}}).encode()
+        (self.cfg/'drwa-synthetic-inputs.json').write_bytes(raw)
+        (self.cfg/'drwa.toml').write_text('DRWAEnforcementEnableEpoch = 2\n')
+        (self.cfg/'enableEpochs.toml').write_text('[EnableEpochs]\n    SupernovaEnableEpoch = 2\n')
+        (self.cfg/'config_validator.toml').write_text(
+            '    ChainParametersByEpoch = [\n'
+            '        { EnableEpoch = 0, RoundDuration = 4000, RoundsPerEpoch = 15, MinRoundsBetweenEpochs = 15 },\n'
+            '        { EnableEpoch = 2, RoundDuration = 600, RoundsPerEpoch = 100, MinRoundsBetweenEpochs = 50 }\n    ]\n')
+        roles=[{'id':f'observer{i}','argv':['./node','-rest-api-interface',f'127.0.0.1:{10000+i}',
+                                            '-destination-shard-as-observer',shard]}
+               for i,shard in enumerate(('0','1','2','metachain'))]
+        manifest={'members':{'node/config/drwa-synthetic-inputs.json':{'sha256':hashlib.sha256(raw).hexdigest()}},
+                  'clock':{'operator_window':[2000000000,2000000225]},'roles':roles}
+        (self.root/'manifest.json').write_text(json.dumps(manifest))
+        shards={10000:0,10001:1,10002:2,10003:4294967295}
+        def chain(port,path):
+            if path=='/network/status': return {'status':{'erd_highest_final_nonce':final}}
+            n=int(path.split('/block/by-nonce/')[1].split('?')[0])
+            return {'block':{'nonce':n,'shard':shards[port],'epoch':epoch,'round':n+5,'lastExecutionResult':{}}}
+        return chain
+
+    def test_lifecycle_runner_waits_for_the_op01_per_shard_enforcement_gate(self):
+        """Replaces the gateway-clock wait (C-META01, entry 316): same gate function as OP01."""
+        from unittest.mock import patch
+        m=load('lifecycle_gate','lifecycle/lifecycle-proof.py')
+        self.assertFalse(hasattr(m,'gateway_window_ready'))
+        home=self.root/'home'; home.mkdir()
+        emitted=[]
+        clock=[0.0]
+        for epoch,profile,ok in ((1,2,False),(2,2,True),(2,3,False)):
+            chain=self.lifecycle_gate_fixture(epoch,profile_epoch=profile)
+            work=home/'lifecycle-enforcement'
+            if work.exists():
+                import shutil; shutil.rmtree(work)
+            with patch.object(m,'ROOT',self.root), patch.object(m,'get',side_effect=chain), \
+                 patch.object(m,'emit',emitted.append), patch.dict(os.environ,{'HOME':str(home)}), \
+                 patch.object(m.time,'time',return_value=1999999999.0):
+                gate=m.drwa_enforcement_gate()
+                with patch.object(gate.time,'sleep',side_effect=lambda s: clock.__setitem__(0,clock[0]+1)), \
+                     patch.object(gate.time,'monotonic',side_effect=lambda: clock[0]), \
+                     patch.object(m,'drwa_enforcement_gate',return_value=gate):
+                    if ok:
+                        m.wait_live_window()
+                        self.assertEqual(emitted[-1]['kind'],'runner-enforcement')
+                        self.assertEqual(json.loads((work/'ENFORCEMENT.json').read_text())['status'],
+                                         'ENFORCED; CONSECUTIVE ROUNDS COMMITTED')
+                    else:
+                        with self.assertRaisesRegex(ValueError,'DRWA enforcement not observed|lifecycle profile and sealed DRWA enforcement epoch differ'):
+                            m.wait_live_window()
+        # The certificate window is still the runner's: an enforced chain after it closes refuses.
+        chain=self.lifecycle_gate_fixture(2)
+        import shutil; shutil.rmtree(home/'lifecycle-enforcement')
+        with patch.object(m,'ROOT',self.root), patch.object(m,'get',side_effect=chain), \
+             patch.object(m,'emit',emitted.append), patch.dict(os.environ,{'HOME':str(home)}), \
+             patch.object(m.time,'time',return_value=2000600000.0):
+            with self.assertRaisesRegex(ValueError,'certificate window closed'):
+                m.wait_live_window()
+        # The gate is the sealed runtime member, never an unlisted file.
+        (self.root/'p7-op01-runner.py').write_text('# changed')
+        with patch.object(m,'ROOT',self.root):
+            with self.assertRaisesRegex(ValueError,'sealed DRWA enforcement gate unavailable'):
+                m.drwa_enforcement_gate()
+
+    def test_lifecycle_runner_build_seals_the_gate_member(self):
+        script=(HERE/'lifecycle/build-runner.sh').read_text()
+        self.assertIn('cp "$here/../p7-op01-runner.py" "$assembly/p7-op01-runner.py"',script)
+        self.assertIn(' p7-op01-runner.py',script.split('lifecycle-runtime.sha256')[0].split('sha256sum',1)[1])
 
 def seal_constant(name):
     import ast

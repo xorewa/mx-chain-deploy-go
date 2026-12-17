@@ -1,12 +1,14 @@
 import base64
 import hashlib
 import importlib.util
+import io as bytes_io
 import json
 from pathlib import Path
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
+import urllib.error
 
 spec = importlib.util.spec_from_file_location("p7_native_runner", Path(__file__).with_name("p7-native-runner.py"))
 runner = importlib.util.module_from_spec(spec)
@@ -86,6 +88,86 @@ class P7NativeRunnerTest(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 runner.submit(Path(directory), "ab" * 32, "cd" * 32, selected, Path(directory) / "second")
             self.assertEqual(len(calls), 2)
+
+    def test_gateway_transaction_not_found_is_pending_never_a_resend(self):
+        """Same class as R8 OP01: the exact proxy HTTP 500 body while no observer knows the original."""
+        body = b'{"data":null,"error":"transaction not found","code":"internal_issue"}'
+        selected = row("registration", "DRWARegisterToken@" + "aa" * 32 + "@0a0178@0a0178", "1")
+        selected["receipt_poll_attempts"] = 3
+
+        def run(replies):
+            calls = []
+
+            def request(path, payload=None, *, deadline=None, late_path=None):
+                calls.append(path)
+                if path == "/network/config":
+                    return {"config": {"erd_chain_id": "local-testnet"}}
+                if path == "/transaction/send":
+                    return {"txHash": selected["expected_hash"]}
+                if path.endswith("/process-status"):
+                    code, reply = replies.pop(0)
+                    if code != 200:
+                        raise urllib.error.HTTPError(runner.GATEWAY + path, code, "error", {}, bytes_io.BytesIO(reply))
+                    return reply
+                return {"transaction": {}}
+            with tempfile.TemporaryDirectory() as directory, \
+                    patch.object(runner, "request", request), patch.object(runner.time, "sleep"):
+                try:
+                    runner.submit(Path(directory), "ab" * 32, "cd" * 32, selected, Path(directory) / "output")
+                except Exception as exc:
+                    return calls, exc, sorted(p.name for p in (Path(directory) / "output").iterdir())
+            return calls, None, []
+
+        calls, exc, files = run([(500, body), (500, body), (200, {"status": "pending"})])
+        self.assertEqual(calls.count("/transaction/send"), 1)
+        self.assertEqual(sum(c.endswith("/process-status") for c in calls), 3)
+        self.assertRegex(str(exc), "native result unavailable; no resend")
+        self.assertIn("PENDING-PROCESS-STATUS-0000.json", files)
+        for code, reply in ((500, b'{"data":null,"error":"internal","code":"internal_issue"}'), (404, body)):
+            calls, exc, _ = run([(code, reply)])
+            self.assertIsInstance(exc, urllib.error.HTTPError)
+            self.assertEqual(calls.count("/transaction/send"), 1)
+            self.assertEqual(sum(c.endswith("/process-status") for c in calls), 1)
+
+    def test_cli_submit_waits_for_the_drwa_enforcement_gate_first(self):
+        """Same class as R8 OP01 (C-META01): the CLI submitted a DRWA original ungated."""
+        events = []
+
+        class Campaign:
+            @staticmethod
+            def await_drwa_enforcement(root, manifest, run_root):
+                events.append(("gate", Path(run_root).name, manifest))
+                raise ValueError("DRWA enforcement not observed within the sealed bound; nothing signed")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "manifest.json").write_text('{"roles": []}')
+            row = {"id": "registration"}
+            with patch.object(runner, "load", return_value=(root, "ab" * 32, "cd" * 32, row)), \
+                    patch.object(runner, "campaign_gate", return_value=Campaign) as loader, \
+                    patch.object(runner, "submit", side_effect=lambda *a: events.append(("submit",))) as submit:
+                with self.assertRaisesRegex(ValueError, "DRWA enforcement not observed"):
+                    runner.main(["p7-native-runner.py", "submit", str(root), "registration", "ab" * 32,
+                                 str(root / "out")])
+                submit.assert_not_called()
+                # The sealed manifest goes to the loader, which binds the gate member bytes to it.
+                loader.assert_called_once_with({"roles": []})
+            self.assertEqual(events, [("gate", "out.enforcement", {"roles": []})])
+            self.assertFalse((root / "out").exists())
+            self.assertFalse((root / "p7-attempts").exists())
+            Campaign.await_drwa_enforcement = staticmethod(lambda r, m, d: events.append(("gate-ok",)))
+            with patch.object(runner, "load", return_value=(root, "ab" * 32, "cd" * 32, row)), \
+                    patch.object(runner, "campaign_gate", return_value=Campaign), \
+                    patch.object(runner, "submit", side_effect=lambda *a: events.append(("submit",))):
+                runner.main(["p7-native-runner.py", "submit", str(root), "registration", "ab" * 32,
+                             str(root / "out2")])
+            self.assertEqual(events[-2:], [("gate-ok",), ("submit",)])
+        gate = runner.campaign_gate()
+        self.assertTrue(callable(gate.await_drwa_enforcement))
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(runner, "__file__", str(Path(directory) / "native-runner.py")):
+            with self.assertRaisesRegex(ValueError, "DRWA enforcement gate unavailable"):
+                runner.campaign_gate()
 
     def test_receipt_budget_stops_without_final_sleep_or_resend(self):
         selected = row("registration", "DRWARegisterToken@" + "aa" * 32 + "@0a0178@0a0178", "1")

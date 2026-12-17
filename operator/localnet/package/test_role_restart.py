@@ -80,7 +80,7 @@ class Fixture:
             (wd / 'db/local-testnet').mkdir(parents=True)
             main = cfg / f'config_{kind}.toml'
             content += '\n[[Roles]]\n' + fields({'WorkingDirectory': str(wd), 'OriginalDatabasePath':
-                                                 str(wd / 'db/local-testnet')}) + '\n[Roles.MainConfig]\n' + fields(member(main))
+                                                 str(wd / 'db/local-testnet')}) + '\n[Roles.MainConfig]\n' + fields(member(main)) + '\n[Roles.NativeHistory]\nBytes = 8388608\nEntries = 32768\n'
             index = int(rid[len(kind):])
             argv = ['nice', '-n', '10', './node', '-port', str((21500 if kind == 'validator' else 21100) + index),
                     '-rest-api-interface', '127.0.0.1:%d' % ((9500 if kind == 'validator' else 10000) + index),
@@ -252,6 +252,8 @@ class RoleRestartTests(unittest.TestCase):
                                                  'Bytes': len(orig_raw)})
         self.assertEqual([(r['WorkingDirectory'], r['OriginalDatabasePath']) for r in record['Roles']],
                          [(r['WorkingDirectory'], r['OriginalDatabasePath']) for r in original['Roles']])
+        self.assertEqual([r['NativeHistory'] for r in record['Roles']],
+                         [r['NativeHistory'] for r in original['Roles']])
         for role in record['Roles']:
             main = Path(role['MainConfig']['Path'])
             text = main.read_bytes()
@@ -270,13 +272,15 @@ class RoleRestartTests(unittest.TestCase):
             'main config pin differs': lambda: (self.fx.cfg / 'config_validator.toml').write_text('x = 1\n'),
             'not an original record': lambda: self.fx.record.write_text(
                 self.fx.record.read_text().replace('Mode = "original"', 'Mode = "persisted"')),
+            'missing native history': lambda: self.fx.record.write_text(
+                self.fx.record.read_text().replace('[Roles.NativeHistory]\nBytes = 8388608\nEntries = 32768\n', '')),
         }
         for name, mutate in cases.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as other:
                 fx = Fixture(Path(os.path.realpath(other)))
                 self.fx = fx
                 mutate()
-                if name == 'not an original record':
+                if name in ('not an original record', 'missing native history'):
                     raw = fx.record.read_bytes()
                     fx.anchor = f'{digest(raw)}:{len(raw)}:{fx.record}'
                     fx.reseal(fx.record)
@@ -713,6 +717,12 @@ class RealConfigTests(unittest.TestCase):
             self.assertEqual(rr.restart_config_text(text, original['Programmes']), text.replace(block, ''))
         with tempfile.TemporaryDirectory() as out:
             out = Path(os.path.realpath(out))
+            if any('NativeHistory' not in role for role in original['Roles']):
+                with self.assertRaisesRegex(rr.RestartRefused, 'admitted NativeHistory missing'):
+                    rr.PersistedStartup(manifest['operator_env']['NATIVE_DRWA_STARTUP_RECORD'], out, manifest)
+                self.assertEqual(before, {str(p): p.read_bytes() for p in inputs})
+                self.assertFalse(list(out.iterdir()))
+                return
             persisted = rr.PersistedStartup(manifest['operator_env']['NATIVE_DRWA_STARTUP_RECORD'], out, manifest)
             evidence = persisted.evidence()
             self.assertEqual(evidence['sealed_members'], {
@@ -1765,6 +1775,34 @@ class ReadyBoundTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(rr.RestartFailed, 'within the ready bound'):
                         restarter.restart_role('observer0')
+
+
+class PersistedRecordRoleGuardTests(unittest.TestCase):
+    """persisted_record refuses any role whose main config is not a restart member or whose NativeHistory is not
+    the exact positive {Bytes, Entries} pair (aa1c828), independently of PersistedStartup's earlier check."""
+
+    def original(self, role):
+        base = {k: 1 for k in rr.CARRIED_SCALARS} | {k: {} for k in rr.CARRIED_TABLES}
+        return base | {'Mode': 'original', 'Programmes': [{'x': 1}], 'Roles': [role]}
+
+    def test_each_invalid_role_refuses_with_the_exact_reason(self):
+        good = {'WorkingDirectory': '/w', 'OriginalDatabasePath': '/w/db', 'MainConfig': {'Path': 'main'},
+                'NativeHistory': {'Bytes': 8388608, 'Entries': 32768}}
+        members = {'main': {'Path': 'restart', 'SHA256': 'a' * 64, 'Bytes': 1}}
+        record = rr.persisted_record(self.original(good), {'p': 1}, members)
+        self.assertEqual(record['Roles'][0]['NativeHistory'], good['NativeHistory'])
+        bad = {
+            'no history': {k: v for k, v in good.items() if k != 'NativeHistory'},
+            'zero bytes': good | {'NativeHistory': {'Bytes': 0, 'Entries': 32768}},
+            'string entries': good | {'NativeHistory': {'Bytes': 8388608, 'Entries': '32768'}},
+            'extra history key': good | {'NativeHistory': {'Bytes': 1, 'Entries': 1, 'Window': 1}},
+            'extra role key': good | {'Extra': 1},
+            'main not a restart member': good | {'MainConfig': {'Path': 'other'}},
+        }
+        for name, role in bad.items():
+            with self.subTest(name), self.assertRaisesRegex(
+                    rr.RestartRefused, r'^persisted derivation failed: role main config or admitted NativeHistory missing$'):
+                rr.persisted_record(self.original(role), {'p': 1}, members)
 
 
 if __name__ == '__main__':

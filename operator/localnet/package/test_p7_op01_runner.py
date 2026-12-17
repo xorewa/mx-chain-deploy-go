@@ -1,5 +1,8 @@
 """Offline in-process four-step OP01 transport; no key or listener is used."""
+import ast
 import copy
+import io as bytes_io
+import urllib.error
 import base64
 import hashlib
 import importlib.util
@@ -92,6 +95,12 @@ def plan():
                                "poll_interval_seconds": 1}, "steps": rows}
 
 
+def provisioned(out):
+    """The launch view provisions the assembly's attempt journal before the runner starts."""
+    (Path(out).parent / "p7-op01-attempts").mkdir(mode=0o700, exist_ok=True)
+    return out
+
+
 class FixtureIO:
     op01_breg = proof_module
     def __init__(self):
@@ -110,6 +119,11 @@ class FixtureIO:
             self.current = json.loads(payload)
             self.posted.append(self.current)
             return {"txHash": f"{len(self.posted):064x}"}
+        if path == "/transaction/" + "00" * 32 + "/process-status":
+            # The gateway's captured answer for a hash no observer knows (R8 READ-ROUTES).
+            raise urllib.error.HTTPError("http://127.0.0.1:7950" + path, 500, "Internal Server Error", {},
+                                         bytes_io.BytesIO(b'{"data":null,"error":"transaction not found",'
+                                                          b'"code":"internal_issue"}'))
         if path.endswith("/process-status"):
             return {"status": "success"}
         if path.startswith("/transaction/") and path.endswith("?withResults=true"):
@@ -129,7 +143,23 @@ class FixtureIO:
             return {"proof": ["ab"]}
         raise AssertionError(path)
 
+    # An already enforced chain: V3 blocks of epoch 2 on every round (C-META01).
+    enforcement_observers = {"observerE": 0}
+
+    def enforcement_requirement(self, manifest):
+        return {"enforcement_epoch": 2, "rounds": 3, "bound_seconds": 30, "poll_seconds": 0,
+                "observers": dict(self.enforcement_observers)}
+
+    def enforced_chain(self, role, path):
+        if path == "/network/status":
+            return {"status": {"erd_highest_final_nonce": 40}}
+        nonce = int(path.split("/block/by-nonce/", 1)[1].split("?", 1)[0])
+        return {"block": {"nonce": nonce, "shard": self.enforcement_observers[role], "epoch": 2,
+                          "round": nonce + 5, "lastExecutionResult": {"headerNonce": nonce - 1}}}
+
     def observe(self, manifest, role, path):
+        if role in self.enforcement_observers:
+            return self.enforced_chain(role, path)
         index = len(self.posted)
         if path == "/network/status":
             return {"status": {"erd_highest_final_nonce": index}}
@@ -250,14 +280,30 @@ class FourStepFixtureTest(unittest.TestCase):
         selected["binding_schema"] = "op01-native-keys-v1"
         with tempfile.TemporaryDirectory() as temp:
             io = ReadOnly(Path(temp))
-            out = Path(temp) / "preflight"
+            out = provisioned(Path(temp) / "preflight")
             runner.preflight_before_sign(selected, {}, io, out)
             result = json.loads((out / "RESULT.json").read_text())
             self.assertEqual(result["status"], "PRE-SIGNATURE-READY; NO SIGNING OR SUBMISSION")
             self.assertEqual(result["step"], "01A")
             self.assertFalse(io.signed)
             self.assertFalse(io.posted)
-            self.assertFalse((Path(temp) / "p7-op01-attempts").exists())
+            self.assertEqual(list((Path(temp) / "p7-op01-attempts").iterdir()), [])
+            self.assertEqual(result["receipt_window_rehearsal"]["pending_polls"], 2)
+            self.assertEqual(sorted(p.name for p in (out / "01A-enrolment").iterdir()),
+                             ["PRESTATE.json", "REHEARSAL-PROCESS-STATUS-0000.json",
+                              "REHEARSAL-PROCESS-STATUS-0001.json"])
+
+        class KnowsEverything(ReadOnly):
+            def request(self, path, payload=None, *, deadline=None, late_path=None):
+                if path.endswith("/process-status"):
+                    return {"status": "success"}
+                return super().request(path, payload, deadline=deadline, late_path=late_path)
+
+        with tempfile.TemporaryDirectory() as temp:
+            io = KnowsEverything(Path(temp))
+            with self.assertRaisesRegex(ValueError, "did not observe the pending answer"):
+                runner.preflight_before_sign(selected, {}, io, provisioned(Path(temp) / "preflight"))
+            self.assertFalse(io.signed or io.posted)
 
     def test_preflight_refuses_prior_attempt_and_wrong_c04(self):
         class ReadOnly(FixtureIO):
@@ -274,7 +320,7 @@ class FourStepFixtureTest(unittest.TestCase):
             io = ReadOnly(Path(temp))
             selected["steps"][0]["oracle"][-2]["expected"] = 999
             with self.assertRaisesRegex(ValueError, "selected C04 payer prestate differs"):
-                runner.preflight_before_sign(selected, {}, io, Path(temp) / "wrong")
+                runner.preflight_before_sign(selected, {}, io, provisioned(Path(temp) / "wrong"))
             self.assertTrue((Path(temp) / "wrong/ABORT.json").is_file())
         with tempfile.TemporaryDirectory() as temp:
             io = ReadOnly(Path(temp))
@@ -302,7 +348,7 @@ class FourStepFixtureTest(unittest.TestCase):
                 io = RefusedNative(step)
                 out = Path(temp) / "STEP-01"
                 with self.assertRaisesRegex(ValueError, "native receipt execution status differs"):
-                    runner.execute(plan(), {}, io, out)
+                    runner.execute(plan(), {}, io, provisioned(out))
                 self.assertEqual(len(io.signed), step)
                 self.assertEqual(len(io.posted), step)
                 self.assertEqual(json.loads((out / "ABORT.json").read_text())["completed"],
@@ -325,7 +371,7 @@ class FourStepFixtureTest(unittest.TestCase):
                 io = RefusedRecord(step)
                 out = Path(temp) / "STEP-01"
                 with self.assertRaisesRegex(ValueError, "current lineage or standing differs"):
-                    runner.execute(plan(), {}, io, out)
+                    runner.execute(plan(), {}, io, provisioned(out))
                 self.assertEqual(len(io.signed), count)
                 self.assertFalse((out / runner.FOLDERS["01D"]).exists())
                 self.assertTrue((out / "ABORT.json").is_file())
@@ -346,12 +392,306 @@ class FourStepFixtureTest(unittest.TestCase):
                                   side_effect=ValueError("creator-returned token differs")):
             out = Path(temp) / "STEP-01"
             with self.assertRaisesRegex(ValueError, "creator-returned token differs"):
-                runner.execute(packet, {}, io, out)
+                runner.execute(packet, {}, io, provisioned(out))
             self.assertEqual(len(io.signed), 4)
             self.assertEqual(json.loads((out / "ABORT.json").read_text())["completed"],
                              ["01A", "01B", "01C"])
             self.assertTrue((out / runner.FOLDERS["01D"] / "DECODED_RECORD.json").is_file())
             self.assertFalse((out / "RESULT.json").exists())
+
+    def test_r8_no_signature_before_an_enforced_chain(self):
+        """R8 sent 01A in epoch 0; with the C-META01 Node fix that is a denial, before it a metachain halt."""
+        class Chain(FixtureIO):
+            enforcement_observers = {"gate-observer0": 0, "gate-observer3": 4294967295}
+
+            def __init__(self, blocks):
+                super().__init__()
+                self.blocks, self.reads = blocks, []
+
+            def genesis_preflight(self, manifest, selected):
+                return {"verified": True}
+
+            def enforced_chain(self, role, path):
+                self.reads.append((role, path))
+                shard = self.enforcement_observers[role]
+                final, blocks = self.blocks(shard)
+                if path == "/network/status":
+                    return {"status": {"erd_highest_final_nonce": final}}
+                nonce = int(path.split("/block/by-nonce/", 1)[1].split("?", 1)[0])
+                return {"block": dict(blocks(nonce), nonce=nonce, shard=shard)}
+
+        def chain(epoch, v3=True, gap=0, meta_epoch=None, final=40):
+            def blocks(shard):
+                e = meta_epoch if (shard == 4294967295 and meta_epoch is not None) else epoch
+                def at(nonce):
+                    block = {"epoch": e, "round": nonce + 5 + (gap if nonce == final else 0)}
+                    if v3:
+                        block["lastExecutionResult"] = {"headerNonce": nonce - 1}
+                    return block
+                return final, at
+            return blocks
+
+        selected = plan()
+        selected["binding_schema"] = "op01-native-keys-v1"
+        for label, blocks, ok in (
+                ("epoch 0 legacy (R8)", chain(0, v3=False), False),
+                ("enforcement epoch without V3 headers", chain(2, v3=False), False),
+                ("metachain still before enforcement", chain(2, meta_epoch=1), False),
+                ("a missed round inside the window", chain(2, gap=1), False),
+                ("too few committed blocks", chain(2, final=2), False),
+                ("enforced and consecutive", chain(2), True)):
+            for entry in (runner.preflight_before_sign, runner.execute):
+                clock = [0.0]
+
+                def sleep(seconds):
+                    clock[0] += max(seconds, 1.0)
+
+                with self.subTest(label=label, entry=entry.__name__), tempfile.TemporaryDirectory() as temp, \
+                        mock.patch.object(runner.time, "sleep", side_effect=sleep), \
+                        mock.patch.object(runner.time, "monotonic", side_effect=lambda: clock[0]):
+                    io = Chain(blocks)
+                    out = provisioned(Path(temp) / "op01")
+                    packet = selected if entry is runner.preflight_before_sign else plan()
+                    if ok:
+                        entry(packet, {}, io, out)
+                        self.assertEqual(len(io.signed), 0 if entry is runner.preflight_before_sign else 4)
+                        record = json.loads((out / "ENFORCEMENT.json").read_text())
+                        self.assertEqual(record["status"], "ENFORCED; CONSECUTIVE ROUNDS COMMITTED")
+                        self.assertEqual(sorted(row["shard"] for row in record["observed"]), [0, 4294967295])
+                    else:
+                        with self.assertRaisesRegex(ValueError, "DRWA enforcement not observed within the sealed bound"):
+                            entry(packet, {}, io, out)
+                        self.assertFalse(io.signed)
+                        self.assertFalse(io.posted)
+                        self.assertEqual(list((Path(temp) / "p7-op01-attempts").iterdir()), [])
+                        self.assertEqual(json.loads((out / "ENFORCEMENT.json").read_text())["status"],
+                                         "NOT ENFORCED WITHIN BOUND; NOTHING SIGNED")
+                    self.assertTrue(all(role in Chain.enforcement_observers for role, _ in io.reads))
+
+    def test_every_await_enforcement_condition_refuses_on_its_own(self):
+        """C-REV-DR55 recheck: one refusing case per guard; each kills that guard's mutant."""
+        E, N, FINAL = 2, 3, 40
+        observers = {"gate-a": 0, "gate-b": 4294967295}
+
+        def good(role, nonce):
+            return {"nonce": nonce, "shard": observers[role], "epoch": E, "round": nonce + 5,
+                    "lastExecutionResult": {"headerNonce": nonce - 1}}
+
+        def at(role_selected, which, change):
+            # change applies to the "top" (nonce FINAL) or "base" (nonce FINAL - N) block of one role
+            def blocks(role, nonce):
+                block = good(role, nonce)
+                target = FINAL if which == "top" else FINAL - N
+                if role == role_selected and nonce == target:
+                    block = change(block)
+                return block
+            return blocks
+
+        def without(key):
+            return lambda block: {k: v for k, v in block.items() if k != key}
+
+        cases = (
+            ("C1 no block object", at("gate-a", "top", lambda b: None)),
+            ("C2 stale top nonce", at("gate-a", "top", lambda b: dict(b, nonce=FINAL - 1))),
+            ("C3 top from the wrong shard", at("gate-a", "top", lambda b: dict(b, shard=1))),
+            ("C3 base from the wrong shard", at("gate-b", "base", lambda b: dict(b, shard=0))),
+            ("C4 epoch not an integer", at("gate-a", "top", lambda b: dict(b, epoch="2"))),
+            ("C5/C9 base in epoch enforcement-1", at("gate-a", "base", lambda b: dict(b, epoch=E - 1))),
+            ("C6 round not an integer", at("gate-a", "top", lambda b: dict(b, round=None))),
+            ("C7/C9 base without lastExecutionResult", at("gate-a", "base", without("lastExecutionResult"))),
+            ("C8 top without lastExecutionResult", at("gate-b", "top", without("lastExecutionResult"))),
+            ("C10 a missed round", at("gate-a", "top", lambda b: dict(b, round=b["round"] + 1))),
+            ("C13 first observer unready, last ready", at("gate-a", "top", lambda b: dict(b, epoch=E - 1))),
+        )
+
+        class Chain(FixtureIO):
+            def __init__(self, blocks, final=FINAL, status=None):
+                super().__init__()
+                self.blocks, self.final, self.status, self.reads = blocks, final, status, []
+
+            def enforcement_requirement(self, manifest):
+                return {"enforcement_epoch": E, "rounds": N, "bound_seconds": 5, "poll_seconds": 1,
+                        "observers": dict(observers)}
+
+            def genesis_preflight(self, manifest, selected):
+                return {"verified": True}
+
+            def observe(self, manifest, role, path):
+                self.reads.append((role, path))
+                if path == "/network/status":
+                    return self.status if self.status is not None else {"status": {"erd_highest_final_nonce": self.final}}
+                nonce = int(path.split("/block/by-nonce/", 1)[1].split("?", 1)[0])
+                return {"block": self.blocks(role, nonce)}
+
+        def refused(io, message="DRWA enforcement not observed within the sealed bound"):
+            clock = [0.0]
+
+            def sleep(seconds):
+                clock[0] += 1
+                if clock[0] > 50:
+                    raise AssertionError("the bounded wait did not stop at its bound")
+
+            with tempfile.TemporaryDirectory() as temp, \
+                    mock.patch.object(runner.time, "sleep", side_effect=sleep), \
+                    mock.patch.object(runner.time, "monotonic", side_effect=lambda: clock[0]):
+                out = provisioned(Path(temp) / "op01")
+                with self.assertRaisesRegex(ValueError, message):
+                    runner.execute(plan(), {}, io, out)
+                self.assertFalse(io.signed)
+                self.assertFalse(io.posted)
+                self.assertEqual(list((Path(temp) / "p7-op01-attempts").iterdir()), [])
+                status = json.loads((out / "ENFORCEMENT.json").read_text())["status"] if (out / "ENFORCEMENT.json").exists() else None
+                return status
+
+        for label, blocks in cases:
+            with self.subTest(case=label):
+                self.assertEqual(refused(Chain(blocks)), "NOT ENFORCED WITHIN BOUND; NOTHING SIGNED")
+        with self.subTest(case="C11 fewer committed blocks than the window: no negative read"):
+            io = Chain(at("gate-a", "top", lambda b: b), final=N - 1)
+            self.assertEqual(refused(io), "NOT ENFORCED WITHIN BOUND; NOTHING SIGNED")
+            self.assertFalse(any("/block/by-nonce/-" in path for _, path in io.reads))
+        with self.subTest(case="C12 observer without a final nonce"):
+            self.assertIsNone(refused(Chain(at("gate-a", "top", lambda b: b), status={"status": {}}),
+                                      "observer final nonce unavailable"))
+            self.assertIsNone(refused(Chain(at("gate-a", "top", lambda b: b), final=-1),
+                                      "observer final nonce unavailable"))
+        with self.subTest(case="all conditions met"):
+            io = Chain(at("gate-a", "top", lambda b: b))
+            with tempfile.TemporaryDirectory() as temp, mock.patch.object(runner.time, "sleep"):
+                out = provisioned(Path(temp) / "op01")
+                runner.preflight_before_sign(dict(plan(), binding_schema="op01-native-keys-v1"), {}, io, out)
+                self.assertEqual(json.loads((out / "ENFORCEMENT.json").read_text())["status"],
+                                 "ENFORCED; CONSECUTIVE ROUNDS COMMITTED")
+
+    def test_enforcement_requirement_comes_from_the_sealed_package_configuration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cfg = Path(temp) / "package/node/config"
+            cfg.mkdir(parents=True)
+            (cfg / "drwa.toml").write_text("# fixture\nDRWAEnforcementEnableEpoch = 2\n")
+            (cfg / "enableEpochs.toml").write_text("[EnableEpochs]\n    SupernovaEnableEpoch = 2\n")
+            (cfg / "enableRounds.toml").write_text('[RoundActivations]\n    [RoundActivations.SupernovaEnableRound]\n        Options = []\n        Round = "40"\n')
+            (cfg / "config_validator.toml").write_text(
+                "[GeneralSettings]\n    ChainParametersByEpoch = [\n"
+                "        { EnableEpoch = 0, RoundDuration = 4000, RoundsPerEpoch = 15, MinRoundsBetweenEpochs = 15 },\n"
+                "        { EnableEpoch = 1, RoundDuration = 4000, RoundsPerEpoch = 15, MinRoundsBetweenEpochs = 15 },\n"
+                "        { EnableEpoch = 2, RoundDuration = 600, RoundsPerEpoch = 100, MinRoundsBetweenEpochs = 50 }\n"
+                "    ]\n")
+            roles = [{"id": "observer" + str(i), "argv": ["./node", "-destination-shard-as-observer", shard]}
+                     for i, shard in enumerate(("0", "1", "2", "metachain"))]
+            roles.append({"id": "validator0", "argv": ["./node"]})
+            manifest = {"roles": roles}
+            selected = runner.enforcement_requirement(Path(temp), manifest)
+            # 200 = max(200, 2 x 100 rounds of epoch 2); bound = 2 x (2 x 15 x 4 s + 200 x 0.6 s) + 120 s.
+            self.assertEqual(selected["rounds"], 200)
+            self.assertEqual(selected["enforcement_epoch"], 2)
+            self.assertEqual(selected["bound_seconds"], 600)
+            self.assertEqual(selected["observers"], {"observer0": 0, "observer1": 1, "observer2": 2,
+                                                     "observer3": 4294967295})
+            (cfg / "drwa.toml").write_text("DRWAEnforcementEnableEpoch = 1\n")
+            with self.assertRaisesRegex(ValueError, "enforcement before Supernova"):
+                runner.enforcement_requirement(Path(temp), manifest)
+            (cfg / "drwa.toml").write_text("DRWAEnforcementEnableEpoch = 2\n")
+            manifest["roles"].pop(0)
+            with self.assertRaisesRegex(ValueError, "observer for every shard"):
+                runner.enforcement_requirement(Path(temp), manifest)
+
+    def test_r8_gateway_transaction_not_found_is_pending_and_polling_continues(self):
+        """R8 20:30:27: the first process-status poll got this exact HTTP 500 body (sha256 5423e602...)."""
+        body = b'{"data":null,"error":"transaction not found","code":"internal_issue"}'
+        self.assertEqual(hashlib.sha256(body).hexdigest(),
+                         "5423e602ff9cf415e2bfdce4c60ce899cc3c3bb6c15a35810fc3dfe19dad89c5")
+
+        class NotYetKnown(FixtureIO):
+            def __init__(self, misses, reply=body, code=500):
+                super().__init__()
+                self.misses, self.reply, self.code, self.polls = misses, reply, code, 0
+
+            def request(self, path, payload=None, *, deadline=None, late_path=None):
+                if path.endswith("/process-status"):
+                    self.polls += 1
+                    if self.polls <= self.misses:
+                        raise urllib.error.HTTPError("http://127.0.0.1:7950" + path, self.code,
+                                                     "Internal Server Error", {}, bytes_io.BytesIO(self.reply))
+                return super().request(path, payload, deadline=deadline, late_path=late_path)
+
+        selected = plan()["steps"][0]
+        selected["poll_attempts"] = 3
+        tx = runner.unsigned(selected, plan(), {})
+        io = NotYetKnown(2)
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(runner.time, "sleep"):
+            folder = Path(temp)
+            runner.capture_step(io, {}, selected, tx, f"{1:064x}", io.prestate({}, selected), folder)
+            self.assertEqual(len(io.posted), 1)
+            self.assertEqual(io.polls, 3)
+            for attempt in (0, 1):
+                pending = json.loads((folder / f"PROCESS_STATUS-{attempt:04d}.json").read_text())
+                self.assertEqual(pending["status"], "PENDING-NOT-YET-KNOWN")
+                self.assertEqual(pending["gateway_http_status"], 500)
+                self.assertEqual(pending["gateway_body_sha256"], hashlib.sha256(body).hexdigest())
+            self.assertTrue((folder / "RECEIPT.json").is_file())
+        # Still unknown when the selected poll count is spent: stop and preserve; never resend.
+        io = NotYetKnown(99)
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(runner.time, "sleep"):
+            with self.assertRaisesRegex(ValueError, "native receipt unavailable; no resend"):
+                runner.capture_step(io, {}, selected, tx, f"{1:064x}", io.prestate({}, selected), Path(temp))
+            self.assertEqual((len(io.posted), io.polls), (1, 3))
+        # Every other gateway error stays fatal at once.
+        for code, reply in ((500, b'{"data":null,"error":"internal","code":"internal_issue"}'),
+                            (400, body), (500, b'{"data":null,"error":"transaction not found","code":"internal_issue","more":1}'), (500, b"not json"),
+                            (404, b'{"data":null,"error":"transaction not found","code":"internal_issue"}')):
+            io = NotYetKnown(1, reply, code)
+            with self.subTest(code=code, reply=reply), tempfile.TemporaryDirectory() as temp, \
+                    mock.patch.object(runner.time, "sleep"):
+                with self.assertRaises(urllib.error.HTTPError):
+                    runner.capture_step(io, {}, selected, tx, f"{1:064x}", io.prestate({}, selected), Path(temp))
+                self.assertEqual((len(io.posted), io.polls), (1, 1))
+
+    def test_no_path_posts_one_original_twice(self):
+        """One send site, after the durable marker; every failure after it stops without a resend."""
+        tree = ast.parse(MODULE.read_text())
+        sends = [node for node in ast.walk(tree) if isinstance(node, ast.Constant)
+                 and node.value == "/transaction/send"]
+        self.assertEqual(len(sends), 1)
+        functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+        holder = [name for name, node in functions.items()
+                  if any(child is sends[0] for child in ast.walk(node))]
+        self.assertEqual(holder, ["capture_step"])
+        callers = [name for name, node in functions.items()
+                   if any(isinstance(c, ast.Call) and getattr(c.func, "id", None) == "capture_step"
+                          for c in ast.walk(node))]
+        self.assertEqual(callers, ["execute"])
+        loops = [node for node in ast.walk(functions["execute"]) if isinstance(node, (ast.For, ast.While))]
+        self.assertEqual(len(loops), 1)
+        self.assertNotIn("submit(", MODULE.read_text())
+
+        class Failing(FixtureIO):
+            def __init__(self, where):
+                super().__init__()
+                self.where = where
+
+            def request(self, path, payload=None, *, deadline=None, late_path=None):
+                if self.where in path:
+                    if self.where == "/transaction/send":
+                        # The POST is accepted, then its response is lost.
+                        super().request(path, payload, deadline=deadline, late_path=late_path)
+                    raise urllib.error.URLError("fixture failure at " + self.where)
+                return super().request(path, payload, deadline=deadline, late_path=late_path)
+
+        for where in ("/transaction/send", "/process-status", "?withResults=true"):
+            io = Failing(where)
+            with self.subTest(where=where), tempfile.TemporaryDirectory() as temp, \
+                    mock.patch.object(runner.time, "sleep"):
+                out = provisioned(Path(temp) / "STEP-01")
+                with self.assertRaises(Exception):
+                    runner.execute(plan(), {}, io, out)
+                self.assertEqual(len(io.posted), 1)
+                for again in ("again", "again-2"):
+                    with self.assertRaisesRegex(FileExistsError, "previous OP01 original may have been submitted"):
+                        runner.execute(plan(), {}, io, provisioned(Path(temp) / again))
+                    with self.assertRaisesRegex(FileExistsError, "previous OP01 original may have been submitted"):
+                        runner.preflight_before_sign(plan(), {}, io, provisioned(Path(temp) / (again + "-pre")))
+                self.assertEqual(len(io.posted), 1)
+                self.assertEqual(len(io.signed), 1)
 
     def test_receipt_observer_budget_stops_and_preserves_ambiguous_send(self):
         class Pending(FixtureIO):
@@ -470,7 +810,7 @@ class FourStepFixtureTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / "STEP-01"
             with self.assertRaisesRegex(ValueError, message):
-                runner.execute(plan(), {}, io, out)
+                runner.execute(plan(), {}, io, provisioned(out))
             self.assertEqual(len(io.signed), 1)
             self.assertEqual(len(io.posted), 1)
             self.assertFalse((out / "01B-issuer-admission").exists())
@@ -504,7 +844,7 @@ class FourStepFixtureTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / "STEP-01"
             with self.assertRaisesRegex(ValueError, "native record block state root differs from canonical header"):
-                runner.execute(plan(), {}, io, out)
+                runner.execute(plan(), {}, io, provisioned(out))
             self.assertEqual(len(io.signed), 3)
             self.assertEqual(len(io.posted), 3)
             self.assertEqual(json.loads((out / "ABORT.json").read_text())["completed"], ["01A", "01B"])
@@ -595,7 +935,7 @@ class FourStepFixtureTest(unittest.TestCase):
                 exec(compile(mutated, str(MODULE), "exec"), namespace)
                 io = fixture()
                 with tempfile.TemporaryDirectory() as temp:
-                    result = namespace["execute"](plan(), {}, io, Path(temp) / "STEP-01")
+                    result = namespace["execute"](plan(), {}, io, provisioned(Path(temp) / "STEP-01"))
                 self.assertEqual(list(result), ["01A", "01B", "01C", "01D"])
                 self.assertEqual(len(io.signed), 4)
     def test_native_record_value_must_match_verified_data_leaf(self):
@@ -673,10 +1013,90 @@ class FourStepFixtureTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / "STEP-01"
             with self.assertRaisesRegex(ValueError, "prestate differs before signature"):
-                runner.execute(packet, {}, io, out)
+                runner.execute(packet, {}, io, provisioned(out))
             self.assertEqual(io.signed, [])
             self.assertEqual(io.posted, [])
             self.assertTrue((out / "ABORT.json").is_file())
+
+    def test_execute_and_rehearsal_share_one_writable_durable_journal(self):
+        """R7 stopped at the journal on the read-only assembly mount after preflight had passed."""
+        class ReadOnly(FixtureIO):
+            def __init__(self, assembly):
+                super().__init__()
+                self.assembly = assembly
+
+            def genesis_preflight(self, manifest, selected):
+                return {"verified": True}
+
+        selected = plan()
+        selected["binding_schema"] = "op01-native-keys-v1"
+        for entry in (runner.preflight_before_sign, runner.execute):
+            with self.subTest(entry=entry.__name__), tempfile.TemporaryDirectory() as temp:
+                io = ReadOnly(Path(temp))
+                with self.assertRaisesRegex(ValueError, "attempt journal is not provisioned"):
+                    entry(selected, {}, io, Path(temp) / "unprovisioned")
+                self.assertFalse((Path(temp) / "p7-op01-attempts").exists())
+                self.assertTrue((Path(temp) / "unprovisioned/ABORT.json").is_file())
+                provisioned(Path(temp) / "x")
+                real_open = runner.os.open
+
+                def read_only(path, flags, mode=0o777):
+                    if Path(path).parent.name == "p7-op01-attempts":
+                        raise OSError(30, "Read-only file system", str(path))
+                    return real_open(path, flags, mode)
+
+                with mock.patch.object(runner.os, "open", side_effect=read_only), \
+                        self.assertRaisesRegex(ValueError, "attempt journal is not writable"):
+                    entry(selected, {}, io, Path(temp) / "read-only")
+                self.assertFalse(io.signed)
+                self.assertFalse(io.posted)
+                self.assertFalse((Path(temp) / "read-only/RESULT.json").exists())
+                self.assertEqual(list((Path(temp) / "p7-op01-attempts").iterdir()), [])
+                for name in ("01C.json", ".writable-1"):
+                    (Path(temp) / "p7-op01-attempts" / name).write_text("left by an earlier launch")
+                    with self.assertRaisesRegex(FileExistsError, "previous OP01 original may have been submitted"):
+                        entry(selected, {}, io, Path(temp) / ("earlier-" + name))
+                    (Path(temp) / "p7-op01-attempts" / name).unlink()
+                self.assertFalse(io.signed)
+
+    def test_entry_point_checks_the_journal_before_reading_anything(self):
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(runner, "load_selected", side_effect=AssertionError("package read first")):
+            for argv in (["runner", "execute", temp, "ab" * 32, temp, "a", "c", "o", "r", temp + "/out"],
+                         ["runner", "preflight-before-sign", temp, "ab" * 32, temp, temp + "/out"]):
+                with self.assertRaisesRegex(ValueError, "attempt journal is not provisioned"):
+                    runner.main(argv)
+                (Path(temp) / "p7-op01-attempts").mkdir()
+                (Path(temp) / "p7-op01-attempts/01A.json").write_text("ambiguous")
+                with self.assertRaisesRegex(FileExistsError, "previous OP01 original may have been submitted"):
+                    runner.main(argv)
+                (Path(temp) / "p7-op01-attempts/01A.json").unlink()
+                (Path(temp) / "p7-op01-attempts").rmdir()
+            self.assertFalse((Path(temp) / "out").exists())
+
+    def test_attempt_marker_is_durable_before_the_only_send(self):
+        fsynced = []
+        real_fsync = runner.os.fsync
+
+        def fsync(fd):
+            fsynced.append(Path(runner.os.readlink(f"/proc/self/fd/{fd}")))
+            return real_fsync(fd)
+
+        class Durable(FixtureIO):
+            def request(self, path, payload=None, *, deadline=None, late_path=None):
+                if path == "/transaction/send":
+                    marker = self.journal / (runner.STEPS[len(self.posted)][0] + ".json")
+                    assert marker in fsynced and self.journal in fsynced, "marker not durable before send"
+                return super().request(path, payload, deadline=deadline, late_path=late_path)
+
+        io = Durable()
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(runner.os, "fsync", side_effect=fsync):
+            out = provisioned(Path(temp) / "STEP-01")
+            io.journal = Path(temp).resolve() / "p7-op01-attempts"
+            self.assertEqual(list(runner.execute(plan(), {}, io, out)), ["01A", "01B", "01C", "01D"])
+            self.assertEqual(sorted(p.name for p in io.journal.iterdir()),
+                             ["01A.json", "01B.json", "01C.json", "01D.json"])
 
     def test_four_step_dry_run(self):
         packet = plan()
@@ -684,17 +1104,17 @@ class FourStepFixtureTest(unittest.TestCase):
         io = FixtureIO()
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / "STEP-01"
-            result = runner.execute(packet, {}, io, out)
+            result = runner.execute(packet, {}, io, provisioned(out))
             self.assertEqual(list(result), ["01A", "01B", "01C", "01D"])
             self.assertEqual([i for i, _ in io.signed], [0, 1, 1, 1])
             self.assertEqual(len(io.posted), 4)
             self.assertEqual(json.loads((out / "RESULT.json").read_text())["steps"], list(result))
             self.assertEqual(io.posted[3]["data"], runner.unsigned(packet["steps"][3], packet, result)["data"])
             with self.assertRaises(FileExistsError):
-                runner.execute(packet, {}, io, out)
+                runner.execute(packet, {}, io, provisioned(out))
             self.assertEqual(len(io.posted), 4)
             with self.assertRaises(FileExistsError):
-                runner.execute(packet, {}, io, Path(temp) / "STEP-01-second-output")
+                runner.execute(packet, {}, io, provisioned(Path(temp) / "STEP-01-second-output"))
             self.assertEqual(len(io.posted), 4)
 
     def test_forced_01b_oracle_abort_preserves_and_does_not_continue(self):
@@ -704,7 +1124,7 @@ class FourStepFixtureTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / "STEP-01"
             with self.assertRaisesRegex(ValueError, "numeric oracle failed: fee"):
-                runner.execute(packet, {}, io, out)
+                runner.execute(packet, {}, io, provisioned(out))
             self.assertEqual(len(io.signed), 2)
             self.assertEqual(len(io.posted), 2)
             abort = json.loads((out / "ABORT.json").read_text())
@@ -712,6 +1132,40 @@ class FourStepFixtureTest(unittest.TestCase):
             self.assertEqual(abort["status"], "STOP; NO RETRY")
             self.assertTrue((out / "01B-issuer-admission" / "CAPTURE.json").is_file())
             self.assertFalse((out / "01C-bootstrap-intent").exists())
+
+
+class JournalAndRehearsalRefusalTests(unittest.TestCase):
+    def test_unprovisioned_or_used_journal_refuses_before_any_probe(self):
+        with tempfile.TemporaryDirectory() as temp:
+            assembly = Path(temp)
+            with self.assertRaisesRegex(ValueError, "OP01 attempt journal is not provisioned by the launch view"):
+                runner.attempt_journal(assembly)
+            (assembly / "elsewhere").mkdir()
+            (assembly / runner.ATTEMPTS).symlink_to(assembly / "elsewhere")
+            with self.assertRaisesRegex(ValueError, "OP01 attempt journal is not provisioned by the launch view"):
+                runner.attempt_journal(assembly)
+            (assembly / runner.ATTEMPTS).unlink()
+            (assembly / runner.ATTEMPTS).mkdir()
+            (assembly / runner.ATTEMPTS / "01A").write_text("{}")
+            with self.assertRaisesRegex(runner.PriorAttempt, "previous OP01 original may have been submitted: 01A"):
+                runner.attempt_journal(assembly)
+            self.assertEqual(sorted(p.name for p in (assembly / runner.ATTEMPTS).iterdir()), ["01A"])
+
+    def test_rehearsal_refuses_any_answer_other_than_pending_and_a_spent_window(self):
+        row = {"poll_attempts": 3, "poll_interval_seconds": 0}
+
+        class Known:
+            def request(self, path, payload=None, *, deadline=None, late_path=None):
+                return {"status": "success"}
+
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(ValueError, "^rehearsal receipt window did not observe the pending answer$"):
+                runner.rehearse_receipt_window(Known(), row, Path(temp))
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(runner.time, "monotonic", side_effect=[0.0, 1e9]):
+            with self.assertRaisesRegex(ValueError, "^OP01 rehearsal receipt window wall limit exceeded$"):
+                runner.rehearse_receipt_window(Known(), row, Path(temp))
+            self.assertEqual(list(Path(temp).iterdir()), [])
 
 
 if __name__ == "__main__":

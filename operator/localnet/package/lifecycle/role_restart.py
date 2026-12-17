@@ -218,11 +218,15 @@ def persisted_record(original, predecessor, restart_members):
     roles = []
     for role in original['Roles']:
         main = role.get('MainConfig', {}).get('Path')
-        if main not in restart_members or set(role) != {'WorkingDirectory', 'OriginalDatabasePath', 'MainConfig'}:
-            raise RestartRefused('persisted derivation failed: role main config has no restart counterpart')
+        history = role.get('NativeHistory')
+        if (main not in restart_members or
+                set(role) != {'WorkingDirectory', 'OriginalDatabasePath', 'MainConfig', 'NativeHistory'} or
+                not isinstance(history, dict) or set(history) != {'Bytes', 'Entries'} or
+                any(type(history[key]) is not int or history[key] <= 0 for key in ('Bytes', 'Entries'))):
+            raise RestartRefused('persisted derivation failed: role main config or admitted NativeHistory missing')
         roles.append({'WorkingDirectory': role['WorkingDirectory'],
                       'OriginalDatabasePath': role['OriginalDatabasePath'],
-                      'MainConfig': restart_members[main]})
+                      'MainConfig': restart_members[main], 'NativeHistory': history})
     record['Roles'] = roles
     return record
 
@@ -260,6 +264,11 @@ class PersistedStartup:
             raise RestartRefused('persisted derivation failed: original record is not TOML') from None
         if not isinstance(original.get('Roles'), list):
             raise RestartRefused('persisted derivation failed: original record has no roles')
+        for role in original['Roles']:
+            history = role.get('NativeHistory') if isinstance(role, dict) else None
+            if (not isinstance(history, dict) or set(history) != {'Bytes', 'Entries'} or
+                    any(type(history[key]) is not int or history[key] <= 0 for key in ('Bytes', 'Entries'))):
+                raise RestartRefused('persisted derivation failed: admitted NativeHistory missing')
         restart_members, self.restart_configs = {}, {}
         for role in original['Roles']:
             main = role.get('MainConfig') if isinstance(role, dict) else None

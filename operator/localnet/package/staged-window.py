@@ -119,6 +119,12 @@ def seal_record(assembly):
             'public_receipts': public_receipts, 'visibility_selection': visibility, **build_selection}
 
 
+def verify_static(assembly):
+    """The exact static seal check of the stage, runnable at any time. It writes
+    nothing and stages, admits or authorizes nothing."""
+    return dict(seal_record(assembly), status='STATIC-VERIFIED-NOT-STAGED')
+
+
 def write_once(path, record):
     with path.open('x') as f:
         json.dump(record, f, sort_keys=True, indent=2)
@@ -189,11 +195,11 @@ def start_target(assembly):
 
 
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in ('seal-only', 'complete', 'require-complete', 'start-target'):
-        raise SystemExit('usage: staged-window.py seal-only|complete|require-complete|start-target ASSEMBLY')
-    assembly = Path(sys.argv[2]).resolve(strict=True)
     actions = {'seal-only': stage, 'complete': complete, 'require-complete': require_complete,
-               'start-target': start_target}
+               'start-target': start_target, 'verify-static': verify_static}
+    if len(sys.argv) != 3 or sys.argv[1] not in actions:
+        raise SystemExit('usage: staged-window.py seal-only|complete|require-complete|start-target|verify-static ASSEMBLY')
+    assembly = Path(sys.argv[2]).resolve(strict=True)
     try:
         result = actions[sys.argv[1]](assembly)
     except (OSError, ValueError, TypeError, KeyError) as err:

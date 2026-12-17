@@ -191,6 +191,53 @@ class CampaignTest(unittest.TestCase):
                                  authority, campaign.digest(authority.read_bytes()))
                 request.assert_not_called()
 
+    def test_no_drwa_original_is_submitted_before_an_enforced_chain(self):
+        """Same class as R8 OP01 (C-META01): the campaign submitted DRWA originals ungated."""
+        selected = {"id": "01", "authority": "F09-01", "steps": [
+            {"id": "registration", "kind": "submit", "original": "op01-registration"}], "assertions": []}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "manifest.json").write_text("{}")
+            authority = root / "authority.json"
+            authority.write_text('{"schema":"p7-round47-authority-v1","grants":["F09-01"],"manifest_sha256":"'
+                                 + campaign.digest(b"{}") + '","plan_sha256":"' + "ab" * 32 + '"}')
+            refused = ValueError("DRWA enforcement not observed within the sealed bound; nothing signed")
+            with patch.object(campaign, "await_drwa_enforcement", side_effect=refused) as gate, \
+                    patch.object(campaign.native, "submit") as submit, patch.object(campaign.native, "load") as load:
+                with self.assertRaisesRegex(ValueError, "DRWA enforcement not observed"):
+                    campaign.run(root, {}, "ab" * 32, selected, root / "OP01",
+                                 authority, campaign.digest(authority.read_bytes()))
+                gate.assert_called_once()
+                submit.assert_not_called()
+                load.assert_not_called()
+            self.assertFalse((root / "p7-campaign-attempts").exists())
+
+    def test_campaign_gate_is_the_op01_enforcement_gate(self):
+        calls = []
+
+        class Gate:
+            @staticmethod
+            def enforcement_requirement(root, manifest):
+                calls.append(("requirement", root, manifest))
+                return {"rounds": 1}
+
+            @staticmethod
+            def await_enforcement(io, manifest, run_root):
+                calls.append(("await", io.enforcement_requirement(manifest), run_root))
+                return {"status": "fixture"}
+
+        with patch.object(campaign, "drwa_enforcement_gate", return_value=Gate):
+            self.assertEqual(campaign.await_drwa_enforcement(Path("assembly"), {"m": 1}, Path("run")),
+                             {"status": "fixture"})
+        self.assertEqual(calls, [("requirement", Path("assembly"), {"m": 1}),
+                                 ("await", {"rounds": 1}, Path("run"))])
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(campaign, "__file__", str(Path(directory) / "campaign-runner.py")):
+            with self.assertRaisesRegex(ValueError, "DRWA enforcement gate unavailable"):
+                campaign.drwa_enforcement_gate()
+        gate = campaign.drwa_enforcement_gate()
+        self.assertTrue(callable(gate.await_enforcement) and callable(gate.enforcement_requirement))
+
 
 if __name__ == "__main__":
     unittest.main()

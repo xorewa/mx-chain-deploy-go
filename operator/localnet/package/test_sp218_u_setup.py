@@ -138,11 +138,12 @@ class SetupTest(unittest.TestCase):
         collector.registration_postflight.return_value={'token':'TOKEN-a45040','zero_supply':True}
         with tempfile.TemporaryDirectory() as tmp:
             io.assembly=Path(tmp)
-            result=u.execute({'chain_id':'local-testnet','version':1,'steps':u.STEPS}, {}, io, Path(tmp)/"attempt", collector)
+            with patch.object(u.op01,'await_enforcement',return_value={'status':'fixture'}):
+                result=u.execute({'chain_id':'local-testnet','version':1,'steps':u.STEPS}, {}, io, Path(tmp)/"attempt", collector)
             self.assertFalse((Path(tmp)/'sp218-u-attempts').exists())
             self.assertEqual(sorted(p.name for p in (Path(tmp)/'attempt/ATTEMPTS').iterdir()),
                              ['01A.json','01B.json','01C.json','01D.json'])
-            with self.assertRaisesRegex(ValueError,'previous U original may have been submitted'):
+            with self.assertRaisesRegex(ValueError,'previous U original may have been submitted'), patch.object(u.op01,'await_enforcement',return_value={'status':'fixture'}):
                 u.execute({'chain_id':'local-testnet','version':1,'steps':u.STEPS}, {}, io, Path(tmp)/"attempt", collector)
         self.assertEqual(list(result),['01A','01B','01C','01D'])
         self.assertEqual(collector.capture_step.call_count,4)
@@ -170,8 +171,51 @@ class SetupTest(unittest.TestCase):
         collector.native_record_key.return_value={'value':'cc','proof_verified':True,'block_info':{'rootHash':'b'*64}}
         with tempfile.TemporaryDirectory() as tmp:
             io.assembly=Path(tmp)
-            with self.assertRaisesRegex(ValueError,'native record differs'):
+            with self.assertRaisesRegex(ValueError,'native record differs'), patch.object(u.op01,'await_enforcement',return_value={'status':'fixture'}):
                 u.execute({'chain_id':'local-testnet','version':1,'steps':u.STEPS}, {}, io, Path(tmp)/"attempt", collector)
         self.assertEqual(collector.capture_step.call_count,1)
+
+    def test_no_u_original_before_the_op01_enforcement_gate(self):
+        """Same class as R8 OP01 (C-META01): U sent 01A at activation, with no committed-round margin."""
+        io=Mock()
+        collector=Mock()
+        calls=[]
+        refused=ValueError('DRWA enforcement not observed within the sealed bound; nothing signed')
+        def gate(selected_io,manifest,root):
+            calls.append((selected_io,manifest,Path(root).name,sorted(p.name for p in Path(root).iterdir())))
+            raise refused
+        with tempfile.TemporaryDirectory() as tmp, patch.object(u.op01,'await_enforcement',side_effect=gate):
+            with self.assertRaisesRegex(ValueError,'DRWA enforcement not observed'):
+                u.execute({'chain_id':'local-testnet','version':1,'steps':u.STEPS},{'m':1},io,Path(tmp)/'attempt',collector)
+            self.assertFalse((Path(tmp)/'attempt/ATTEMPTS').exists())
+        self.assertEqual(calls,[(io,{'m':1},'attempt',[])])
+        io.material.assert_not_called(); io.sign.assert_not_called(); collector.capture_step.assert_not_called()
+
+    def test_u_gate_is_the_op01_function_over_the_package_chain(self):
+        """Real gate, real requirement source: the U native IO is the OP01 native IO."""
+        self.assertIs(u.UOpsIO.enforcement_requirement,u.op01.NativeIO.enforcement_requirement)
+        class Chain:
+            def __init__(self,epoch): self.epoch,self.signed=epoch,[]
+            def enforcement_requirement(self,manifest):
+                return {'enforcement_epoch':2,'rounds':3,'bound_seconds':4,'poll_seconds':1,
+                        'observers':{'observer0':0,'observer3':4294967295}}
+            def observe(self,manifest,role,path):
+                shard={'observer0':0,'observer3':4294967295}[role]
+                if path=='/network/status': return {'status':{'erd_highest_final_nonce':40}}
+                n=int(path.split('/block/by-nonce/')[1].split('?')[0])
+                return {'block':{'nonce':n,'shard':shard,'epoch':self.epoch,'round':n+5,'lastExecutionResult':{}}}
+            def material(self,*a): raise AssertionError('material before the gate')
+        clock=[0.0]
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(u.op01.time,'sleep',side_effect=lambda s: clock.__setitem__(0,clock[0]+1)), \
+                patch.object(u.op01.time,'monotonic',side_effect=lambda: clock[0]):
+            with self.assertRaisesRegex(ValueError,'DRWA enforcement not observed'):
+                u.execute({'chain_id':'local-testnet','version':1,'steps':u.STEPS},{},Chain(1),Path(tmp)/'refused',Mock())
+            self.assertEqual(json.loads((Path(tmp)/'refused/ENFORCEMENT.json').read_text())['status'],
+                             'NOT ENFORCED WITHIN BOUND; NOTHING SIGNED')
+            with self.assertRaisesRegex(AssertionError,'material before the gate'):
+                u.execute({'chain_id':'local-testnet','version':1,'steps':u.STEPS},{},Chain(2),Path(tmp)/'enforced',Mock())
+            self.assertEqual(json.loads((Path(tmp)/'enforced/ENFORCEMENT.json').read_text())['status'],
+                             'ENFORCED; CONSECUTIVE ROUNDS COMMITTED')
 
 if __name__=='__main__': unittest.main()

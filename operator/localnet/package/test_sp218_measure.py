@@ -1,5 +1,7 @@
 """MEASUREMENT-ONLY entry point: its records never pass a sealed reader."""
 import hashlib
+import io
+import contextlib
 import importlib.util
 import json
 from pathlib import Path
@@ -218,6 +220,56 @@ class MeasurementEntryTest(unittest.TestCase):
             self.assertEqual(sorted(epochs), ["1", "2"])
             self.assertEqual(epochs["1"]["round"], 15)
             self.assertAlmostEqual(epochs["2"]["unix"] - epochs["1"]["unix"], 60.25)
+
+
+class MeasurementStartRecordTests(unittest.TestCase):
+    """prepare_candidate runs the pinned node launcher's start-time refusals on the measurement candidate it built
+    (start-record-check.sh) and refuses before reporting the candidate prepared."""
+
+    def prepare(self, root, roles):
+        from test_start_record_check import make_assembly
+        dest = root / "measurement" / "candidate"
+        real_run = subprocess.run
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            if argv[0] == "unshare":  # the reviewed prepare.sh prefix: lay out the fixture package instead
+                a = make_assembly(dest, roles)
+                (a / "manifest.json").unlink()
+                cfg = a / "package/node/config"
+                (cfg / "nodesSetup.json").write_text('{"startTime": 2000000000}')
+                (cfg / "release.json").write_text(json.dumps({"native_source": {"node": {"commit": "a" * 40}}}))
+                for name in ("ordinary-runtime.sha256", "monitor.py", "sp218-measure.py"):
+                    (a / name).write_text("fixture")
+                return subprocess.CompletedProcess(argv, 0)
+            if argv[:3] == [sys.executable, "-I", "-B"]:  # the seal-package prefix: the record it built
+                record = dest / "package/node/config/drwa-startup-record.json"
+                anchor = "0" * 64 + ":" + str(record.stat().st_size) + ":" + str(record)
+                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"anchor": anchor, "roles": []}) + "\n")
+            return real_run(argv, **kwargs)  # start-record-check.sh itself, unmocked
+
+        with patch.object(measure, "source_prefix", return_value=""), \
+                patch.object(measure, "measurement_segment",
+                             return_value={"name": "fixture", "seconds": 1, "op05_part": None}), \
+                patch.object(measure, "observations", return_value={}), \
+                patch.object(measure, "package_members", return_value=({}, "0" * 64)), \
+                patch.object(measure, "guardian_readback", return_value={}), \
+                patch.object(measure.shutil, "copy2"), \
+                patch.object(measure.subprocess, "run", side_effect=fake_run):
+            measure.prepare_candidate(dest, None, None, "", None, "")
+        return calls
+
+    def test_candidate_with_admitted_native_history_on_every_role_is_prepared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = self.prepare(Path(tmp), [{"Bytes": 8388608, "Entries": 32768}] * 12)
+            self.assertEqual(calls[-1][:2], ["bash", str(HERE / "start-record-check.sh")])
+
+    def test_candidate_the_pinned_launcher_refuses_is_not_prepared(self):
+        with tempfile.TemporaryDirectory() as tmp, io.StringIO() as out, contextlib.redirect_stdout(out):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.prepare(Path(tmp), [{"Bytes": 8388608, "Entries": 32768}, None])
+            self.assertNotIn("MEASUREMENT-ONLY candidate prepared", out.getvalue())
 
 
 if __name__ == "__main__":

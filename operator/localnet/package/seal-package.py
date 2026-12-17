@@ -22,6 +22,20 @@ if release.get('native_vm_artifacts') != release_identity(pkg/'native-vm'):
  raise ValueError('native VM artifacts differ from release preimage')
 mode=sys.argv[3] if len(sys.argv)>3 else 'ordinary'
 if mode not in ('ordinary',QUALIFICATION): raise ValueError('unknown node build selection')
+# Every role's startup record carries the separately selected NativeHistory window (Node Round 52+ launcher
+# config.sh requireNativeDRWANativeHistory and start.sh refuse a record without it). The only admitted selection is
+# the labelled SYNTHETIC X65 R2 pair under owner entry 254, engineering and loopback localnet only (entry 296):
+# evidence/f_lanes/x65-r2-x76-native-history-20261216/ADMIT.txt. The operator states it explicitly; any other value
+# needs a new admission, so it refuses here rather than at start.
+ADMITTED_NATIVE_HISTORY={'Bytes':8388608,'Entries':32768}
+history_bytes=os.environ.get('DRWA_NATIVE_HISTORY_BYTES','')
+history_entries=os.environ.get('DRWA_NATIVE_HISTORY_ENTRIES','')
+if (not history_bytes.isdecimal() or not history_entries.isdecimal() or
+        int(history_bytes)<=0 or int(history_entries)<=0):
+ raise ValueError('every role needs admitted NativeHistory Bytes and Entries')
+native_history={'Bytes':int(history_bytes),'Entries':int(history_entries)}
+if native_history!=ADMITTED_NATIVE_HISTORY:
+ raise ValueError('NativeHistory selection differs from the X65 R2 admission (entry 254)')
 # SP2-13: one sealed procedure per package, run by the launcher before shutdown.
 SP2_13_PROCEDURES={'':None,'op05':['op05'],'composed':['composed'],'op10':['op10']}
 # Per-role bounds (seconds) the procedures read from the manifest (role_restart.restart_bounds).
@@ -96,7 +110,12 @@ def digest(p): return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def member(p): return {'Path':str(p),'SHA256':digest(p),'Bytes':p.stat().st_size}
 def jd(v):return json.dumps(v,ensure_ascii=True)
 profile=json.loads((cfg/'profile.json').read_text())
-if (pkg/'p7/op01-runner.py').is_file():
+OP01_FOUR_STEP_ONLY=('op01-compose.py','op01-exact-tuple.py','op01-preseal-template.json','op01-procedure-inventory.json',
+ 'op01-select-f5.py','op01-f5-signer.go','op01-f5-main.go','op01-f5-seal-verify','op01-f5-signer','op01-base-profile.json',
+ 'op01-genesis-appointment.bin','op01-f5-public-manifest.json','op01-f5-r1-selection.json','op01-genesis-hashes.json',
+ 'op01-node-tuple.json','op01-c04.json','op01-proof-inputs.json','op01-four-step.json')
+# p7/op01-runner.py carries the enforcement gate of every P7 package; the OP01 four-step members select this check.
+if any((pkg/'p7'/name).exists() for name in OP01_FOUR_STEP_ONLY):
  expected_base='446cfa4327cbe10ff6591b39563da4e76cd8d9e09d9a4af3773cd5fe6fd95489'
  expected_g6='b94947e31e64bc753360eac3ba7cd63fe991a229f7b232331bed5df6606ca908'
  expected_profile='cb7056bf4d5a61248cd548176f478c659ff31dec825d1a2a076c38c1bfc9b69c'
@@ -159,7 +178,7 @@ for role,count in [('validator',8),('observer',4)]:
  for i in range(count):
   rid=role+str(i); wd=pkg/'node_working_dirs'/rid
   main=cfg/f'config_{role}.toml'
-  content+='\n[[Roles]]\n'+toml_fields({'WorkingDirectory':str(wd),'OriginalDatabasePath':str(wd/'db/local-testnet')})+'\n[Roles.MainConfig]\n'+toml_fields(member(main))
+  content+='\n[[Roles]]\n'+toml_fields({'WorkingDirectory':str(wd),'OriginalDatabasePath':str(wd/'db/local-testnet')})+'\n[Roles.MainConfig]\n'+toml_fields(member(main))+'\n[Roles.NativeHistory]\n'+toml_fields(native_history)
   argv=['nice','-n','10','./node','-port',str((21500 if role=='validator' else 21100)+i),'--profile-mode','-log-save','-log-level','*:INFO,process/sync:DEBUG,epochStart/shardchain:DEBUG','--log-logger-name','--log-correlation','--use-health-service','-rest-api-interface',f'127.0.0.1:{(9500 if role=="validator" else 10000)+i}']
   if role=='observer': argv+=['-destination-shard-as-observer',str(i) if i<3 else 'metachain','-validator-key-pem-file','./config/validatorKey.pem','-sk-index',str(12-i-1)]
   else: argv+=['-sk-index',str(i)]
@@ -211,6 +230,12 @@ if qualification is not None:
  manifest['node_build_selection']=bound_selection(qualification,release,manifest['node'],members['node/node'])
  manifest['d16_native_receipt_contract']=NATIVE_RECEIPT_CONTRACT
 if (assembly/'lifecycle-runtime.sha256').is_file():
+ # The lifecycle runner refuses without its sealed enforcement gate; refuse here, not at launch.
+ lifecycle_runtime={name:sha for sha,name in (line.split('  ',1) for line in (assembly/'lifecycle-runtime.sha256').read_text().splitlines() if '  ' in line)}
+ for entry in ('lifecycle-proof.py','p7-op01-runner.py'):
+  if ((assembly/entry).is_symlink() or not (assembly/entry).is_file() or
+      lifecycle_runtime.get(entry)!=digest(assembly/entry)):
+   raise ValueError('lifecycle runtime requires the sealed DRWA enforcement gate: '+entry)
  manifest['lifecycle_runtime_sha256']=digest(assembly/'lifecycle-runtime.sha256')
  manifest['operator_argv']['health']['timeout_seconds']=500
 if (assembly/'ordinary-runtime.sha256').is_file():
@@ -222,6 +247,8 @@ if (assembly/'p7-runtime.sha256').is_file():
   raise ValueError('P7 runner requires its own ordinary-mode assembly')
  if 'p7/native-runner.py' not in members or 'p7/p7-static-review.py' not in members:
   raise ValueError('P7 runner package members missing')
+ if 'p7/campaign-runner.py' not in members or 'p7/op01-runner.py' not in members:
+  raise ValueError('P7 runner packages require the sealed DRWA enforcement gate (p7/campaign-runner.py, p7/op01-runner.py)')
  manifest['p7_runtime_sha256']=digest(assembly/'p7-runtime.sha256')
 uq08=os.environ.get('DRWA_UQ08_PREPARATION','0')
 if uq08 not in ('0','1'):
@@ -303,6 +330,11 @@ if sp218 is not None:
  if sp218['op05_part']:
   manifest['sp2_13_bounds']=dict(SP2_13_BOUNDS)
   manifest['sp2_13_op05_roles']=[list(role) for role in (SP2_13_OP05_PARTS['1'][:2] if sp218['op05_part']==3 else SP2_13_OP05_PARTS[str(sp218['op05_part'])])]
+# A new manifest invalidates every receipt bound to the one it replaces: remove them before it changes, so no stale
+# binding survives a reseal. public-receipts.sh is their one owning producer.
+from public_receipts import LOADER_RECEIPT, OUTPUT_RECEIPT
+for name in (LOADER_RECEIPT, OUTPUT_RECEIPT):
+ (assembly/name).unlink(missing_ok=True)
 manifest_path.write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n')
 print('Native package identity:',native)
 print('Manifest SHA-256:',digest(manifest_path))

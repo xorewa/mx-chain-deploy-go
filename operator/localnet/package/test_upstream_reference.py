@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import importlib.util
+import inspect
 import json
 from pathlib import Path
 import tempfile
@@ -73,6 +74,22 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(args[1:4],['-I','-B',str(ref.HERE/'staged-window.py')])
         self.assertEqual(args[4:],['require-complete','/selected/candidate'])
         self.assertTrue(run.call_args.kwargs['check'])
+
+    def test_pair_candidate_runs_pinned_start_time_refusals(self):
+        from test_start_record_check import make_assembly
+        good={'Bytes':8388608,'Entries':32768}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(ref.require_candidate_start_record(make_assembly(Path(tmp),[good]*12)))
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError,'candidate start-time refusal before the pair launch: .*'
+                                        'requireNativeDRWANativeHistory refuses'):
+                ref.require_candidate_start_record(make_assembly(Path(tmp),[good]*11+[None]))
+
+    def test_pair_checks_candidate_start_record_before_admission_or_launch(self):
+        source=inspect.getsource(ref.pair)
+        check=source.index('require_candidate_start_record(candidate)')
+        for later in ('admitted(r_admit','work.mkdir(','launch_command('):
+            self.assertLess(check,source.index(later),later)
 
     def test_pair_prelaunch_requires_reviewed_checker_before_execution(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,6 +1,7 @@
 """Run and observe the exact configured synthetic runner in the frozen view."""
 import concurrent.futures
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -152,18 +153,32 @@ def health_after_rows():
               'status':'PASS' if all(x>0 for x in deltas.values()) else 'FAIL',
               'metaNonceDeltas':deltas,'beforeUnix':before['sample_unix'],'afterUnix':latest['sample_unix']})
 
-def gateway_window_ready(clock,lifecycle,deadline):
-    timestamp=clock.get('erd_block_timestamp_ms')
-    epoch=clock.get('erd_epoch_number')
-    round_number=clock.get('erd_current_round')
-    return (type(timestamp) is int and 0<timestamp<deadline and
-            type(epoch) is int and epoch>=lifecycle['enforcementEpoch'] and
-            type(round_number) is int and round_number>=lifecycle['enforcementRound'])
+def drwa_enforcement_gate():
+    """The OP01 enforcement gate, as the sealed lifecycle runtime member."""
+    source=ROOT/'p7-op01-runner.py'
+    lines=(ROOT/'lifecycle-runtime.sha256').read_text().splitlines()
+    pinned=[line.split('  ',1)[0] for line in lines if line.endswith('  p7-op01-runner.py')]
+    if (len(pinned)!=1 or source.is_symlink() or not source.is_file() or
+            hashlib.sha256(source.read_bytes()).hexdigest()!=pinned[0]):
+        raise ValueError('sealed DRWA enforcement gate unavailable')
+    spec=importlib.util.spec_from_file_location('lifecycle_drwa_enforcement_gate',source)
+    module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    return module
+
+def observer_port(manifest,role):
+    for item in manifest.get('roles',[]):
+        argv=item.get('argv',[])
+        if item.get('id')==role and '-rest-api-interface' in argv:
+            host,port=argv[argv.index('-rest-api-interface')+1].rsplit(':',1)
+            if host!='127.0.0.1':
+                raise ValueError('lifecycle observer is not on loopback')
+            return int(port)
+    raise ValueError('lifecycle observer role absent')
 
 def wait_live_window():
-    # Scheduling only: wait for two actual, valid gateway samples after the
-    # configured enforcement gate. The unmodified runner independently checks
-    # the sealed profile, clock and certificate window again before signing.
+    # C-META01 (entry 316): the OP01 per-shard gate replaces the gateway clock.
+    # Every shard and the metachain must show N consecutive committed V3 blocks
+    # of enforced epochs; the runner's certificate window must still be open.
     manifest=json.loads((ROOT/'manifest.json').read_text())
     name='node/config/drwa-synthetic-inputs.json'
     raw=(ROOT/'package'/name).read_bytes()
@@ -171,21 +186,24 @@ def wait_live_window():
         raise ValueError('configured lifecycle member differs')
     lifecycle=json.loads(raw)['lifecycle']
     deadline=manifest['clock']['operator_window'][0]*1000+lifecycle['runtimeMilliseconds']
-    consecutive=0
-    while time.time()*1000<deadline:
-        try:
-            clock=get(7950,'/network/status/4294967295')['status']
-            selected={k:clock.get(k) for k in ('erd_block_timestamp_ms','erd_epoch_number','erd_current_round')}
-            good=gateway_window_ready(selected,lifecycle,deadline)
-            consecutive=consecutive+1 if good else 0
-            emit({'kind':'runner-gateway-window','sample_unix':time.time(),'clock':selected,
-                  'deadlineMilliseconds':deadline,'valid':good,'consecutive':consecutive})
-            if consecutive>=2:return
-        except Exception as e:
-            consecutive=0
-            emit({'kind':'runner-gateway-window-error','reason':str(e)})
-        time.sleep(1)
-    raise ValueError('no valid post-enforcement gateway clock within sealed deadline')
+    gate=drwa_enforcement_gate()
+    class EnforcementIO:
+        def observe(self,selected,role,path):
+            return get(observer_port(selected,role),path)
+        def enforcement_requirement(self,selected):
+            requirement=gate.enforcement_requirement(ROOT,selected)
+            if requirement['enforcement_epoch']!=lifecycle['enforcementEpoch']:
+                raise ValueError('lifecycle profile and sealed DRWA enforcement epoch differ')
+            return requirement
+    work=Path(os.environ.get('HOME',''))
+    if not work.is_absolute() or not work.is_dir():
+        raise ValueError('writable lifecycle work directory unavailable')
+    target=work/'lifecycle-enforcement'
+    target.mkdir(mode=0o700)
+    record=gate.await_enforcement(EnforcementIO(),manifest,target)
+    emit({'kind':'runner-enforcement',**record})
+    if time.time()*1000>=deadline:
+        raise ValueError('certificate window closed before an enforced chain')
 
 def main():
     node=(ROOT/'runner-node.txt').read_text().strip()

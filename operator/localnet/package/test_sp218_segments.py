@@ -108,10 +108,10 @@ class SegmentsTest(unittest.TestCase):
                 launcher.main()
             self.assertFalse(work.exists())
     def test_qualified_sp213_payload_and_native_grace_description_are_pinned(self):
-        # Original reviewed blobs are from 310a006c9e3e71ca41fd6721553623ee035b3be4.
-        # role_restart.py has the signed a570381 native-grace description correction only.
+        # Original reviewed blobs are from 310a006c9e3e71ca41fd6721553623ee035b3be4. role_restart.py carries the
+        # signed a570381 native-grace description and the aa1c828 admitted NativeHistory across persisted restart.
         expected = {
-            'package/lifecycle/role_restart.py': '63d45b31aa77b73ff7699a673c761dda7c09a2b728f29d5b0ac109b17db1ad2c',
+            'package/lifecycle/role_restart.py': 'd36e25c2d2ef16ff36880ec6599c03347515cc7821e49f720b1f7e26b2cdbf22',
             'package/lifecycle/restart_procedure.py': '02708ae55b98b3cec0bebb3b69be1b7112e10d84363eea472b2f6626e4880f5a',
             'package/lifecycle/ordinary-canonical.mjs': 'f224a65800c63f2d5988bb83de4ea29993666c22950086fa96cfabc28d487ba8',
             'sp218_qualified_launch_startup_view.py': '8c66a0f14f9daebee2b93dd35fa7b5cf143ae3a3bd957cfd9d6ea30856fe050a',
@@ -605,6 +605,7 @@ class SegmentsTest(unittest.TestCase):
             def seal(name):
                 return subprocess.run([sys.executable,str(HERE/'seal-package.py'),str(fx.root),str(fx.root)],
                     env={**os.environ,'DRWA_SP218_SEGMENT':name,'DRWA_SP2_13_PROCEDURES':'','DRWA_SP2_13_OP05_PART':'',
+                         'DRWA_NATIVE_HISTORY_BYTES':'8388608','DRWA_NATIVE_HISTORY_ENTRIES':'32768',
                          'DRWA_SP218_ISSUER_PUBLIC_INPUT':str(signers),'DRWA_SP218_ISSUER_PUBLIC_SHA256':signers_sha},
                     capture_output=True,text=True)
             def refused(name):

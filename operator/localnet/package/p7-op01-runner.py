@@ -9,6 +9,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -52,6 +53,56 @@ def put_new(path, value):
     with path.open("x") as handle:
         json.dump(value, handle, sort_keys=True, indent=2)
         handle.write("\n")
+
+
+# The one no-rebroadcast journal of an assembly. It lies beside (never in) the sealed
+# package; the launch view mounts it writable over the otherwise read-only assembly.
+ATTEMPTS = "p7-op01-attempts"
+
+
+class PriorAttempt(FileExistsError, ValueError):
+    """An earlier launch of this assembly may have submitted an original."""
+
+
+def put_durable(path, value):
+    """Create one record and make it and its directory entry durable before returning."""
+    raw = (json.dumps(value, sort_keys=True, indent=2) + "\n").encode()
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        view = memoryview(raw)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    sync_directory(path.parent)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def attempt_journal(assembly):
+    """Open the journal exactly as execution will use it: refuse any earlier entry and
+    prove one durable create/remove there, before any read, signature or send."""
+    journal = Path(assembly) / ATTEMPTS
+    require(not journal.is_symlink() and journal.is_dir(),
+            "OP01 attempt journal is not provisioned by the launch view: " + str(journal))
+    earlier = sorted(item.name for item in journal.iterdir())
+    if earlier:
+        raise PriorAttempt("previous OP01 original may have been submitted: " + ", ".join(earlier))
+    probe = journal / (".writable-" + str(os.getpid()))
+    try:
+        put_durable(probe, {"status": "JOURNAL WRITE PROBE; NO ATTEMPT"})
+    except OSError as exc:
+        raise ValueError("OP01 attempt journal is not writable: " + (exc.strerror or str(exc))) from None
+    probe.unlink()
+    sync_directory(journal)
+    return journal
 
 
 def pointer(value, path):
@@ -340,6 +391,9 @@ class NativeIO:
     def observe(self, manifest, role, path):
         return self.p7_campaign.observer_request(manifest, role, path)
 
+    def enforcement_requirement(self, manifest):
+        return enforcement_requirement(self.assembly, manifest)
+
     def prestate(self, manifest, row):
         role, address = row["payer_observer"], row["sender"]
         observed = self.observe(manifest, role, f"/address/{address}?onFinalBlock=true")
@@ -488,6 +542,147 @@ class NativeIO:
         return body.get("data", {}).get("ok") is True
 
 
+# The gateway's exact answer while no observer knows an accepted original yet
+# (proxy ErrTransactionNotFound -> HTTP 500 internal_issue). Observed in R8.
+NOT_YET_KNOWN = {"data": None, "error": "transaction not found", "code": "internal_issue"}
+
+
+def process_status(io, tx_hash, deadline, late_path):
+    """One receipt-window status read. 'transaction not found' is a PENDING
+    observation, never a reason to resend; every other gateway error is fatal."""
+    try:
+        return io.request("/transaction/" + tx_hash + "/process-status", deadline=deadline,
+                          late_path=late_path)
+    except urllib.error.HTTPError as exc:
+        raw = exc.read(4097) if exc.fp is not None else b""
+        try:
+            body = json.loads(raw, object_pairs_hook=dict)
+        except (ValueError, UnicodeError):
+            raise exc from None
+        if exc.code != 500 or len(raw) > 4096 or body != NOT_YET_KNOWN:
+            raise exc from None
+        return {"status": "PENDING-NOT-YET-KNOWN", "gateway_http_status": 500,
+                "gateway_body": body, "gateway_body_sha256": sha(raw)}
+
+
+# DRWA enforcement gate (C-META01, R8): a DRWA native call in a block DRWA does
+# not enforce is denied (before the Node fix: it halted the metachain). OP01 signs
+# 01A only after the chain itself shows an enforced, V3, steadily producing state.
+# 200 rounds: run c of EXT-4 saw validators that soft-restarted 81 and 95 s after
+# Supernova activation stall, while every later restart (from the second epoch
+# after activation) recovered (evidence/f_lanes/claude-ext4-20261217/ROOT_CAUSE.md
+# "Run c shard 0 stall", timing lines). 200 committed rounds of 600 ms are 120 s,
+# past that 95 s with margin; requiring at least two enforcement-epoch lengths also
+# keeps the send out of the first post-activation epoch boundary.
+ENFORCEMENT_MIN_ROUNDS = 200
+ENFORCEMENT_POLL_SECONDS = 2
+METACHAIN = 4294967295
+CHAIN_PARAMETERS = re.compile(r"\{\s*EnableEpoch\s*=\s*(\d+)\s*,\s*RoundDuration\s*=\s*(\d+)\s*,"
+                              r"\s*RoundsPerEpoch\s*=\s*(\d+)\s*,")
+
+
+def enforcement_requirement(assembly, manifest):
+    """The enforcement epoch, window and bound, from the package's own sealed config."""
+    cfg = Path(assembly) / "package/node/config"
+    enforcement = tomllib.loads((cfg / "drwa.toml").read_text()).get("DRWAEnforcementEnableEpoch")
+    supernova = tomllib.loads((cfg / "enableEpochs.toml").read_text()).get(
+        "EnableEpochs", {}).get("SupernovaEnableEpoch")
+    require(type(enforcement) is int and type(supernova) is int and enforcement >= supernova,
+            "DRWA enforcement before Supernova cannot be observed through V3 headers")
+    parameters = sorted((int(e), int(d), int(r)) for e, d, r in
+                        CHAIN_PARAMETERS.findall((cfg / "config_validator.toml").read_text()))
+    require(parameters and parameters[0][0] == 0 and all(d > 0 and r > 0 for _, d, r in parameters),
+            "sealed chain parameters unavailable")
+
+    def at(epoch):
+        return [row for row in parameters if row[0] <= epoch][-1]
+
+    rounds = max(ENFORCEMENT_MIN_ROUNDS, 2 * at(enforcement)[2])
+    milliseconds = sum(at(epoch)[1] * at(epoch)[2] for epoch in range(enforcement))
+    milliseconds += rounds * at(enforcement)[1]
+    bound = 2 * milliseconds // 1000 + 120
+    observers = {}
+    for role in manifest.get("roles", []):
+        argv = role.get("argv", [])
+        if not str(role.get("id", "")).startswith("observer") or "-destination-shard-as-observer" not in argv:
+            continue
+        shard = argv[argv.index("-destination-shard-as-observer") + 1]
+        observers[role["id"]] = METACHAIN if shard == "metachain" else int(shard)
+    shards = sorted(observers.values())
+    require(shards and shards[-1] == METACHAIN and shards[:-1] == list(range(len(shards) - 1)),
+            "sealed package lacks an observer for every shard and the metachain")
+    return {"enforcement_epoch": enforcement, "rounds": rounds, "bound_seconds": bound,
+            "poll_seconds": ENFORCEMENT_POLL_SECONDS, "observers": observers}
+
+
+def await_enforcement(io, manifest, root):
+    """Bounded wait for every shard and the metachain to show N consecutive committed
+    V3 blocks of epochs at or after enforcement. Never signs; refuses at the bound."""
+    selected = io.enforcement_requirement(manifest)
+    epoch, rounds = selected["enforcement_epoch"], selected["rounds"]
+    deadline = time.monotonic() + selected["bound_seconds"]
+
+    def enforced(block, nonce, shard):
+        return (type(block) is dict and block.get("nonce") == nonce and block.get("shard") == shard and
+                type(block.get("epoch")) is int and block["epoch"] >= epoch and
+                type(block.get("round")) is int and type(block.get("lastExecutionResult")) is dict)
+
+    samples = 0
+    while True:
+        samples += 1
+        observed, ready = [], True
+        for role, shard in sorted(selected["observers"].items()):
+            final = io.observe(manifest, role, "/network/status").get("status", {}).get("erd_highest_final_nonce")
+            require(type(final) is int and final >= 0, "observer final nonce unavailable")
+            row = {"role": role, "shard": shard, "final_nonce": final, "enforced": False}
+            if final >= rounds:
+                top = io.observe(manifest, role, f"/block/by-nonce/{final}?withTxs=true&withLogs=true").get("block")
+                base = io.observe(manifest, role,
+                                  f"/block/by-nonce/{final - rounds}?withTxs=true&withLogs=true").get("block")
+                row["enforced"] = (enforced(top, final, shard) and enforced(base, final - rounds, shard) and
+                                   top["round"] - base["round"] == rounds)
+                for name, block in (("top", top), ("base", base)):
+                    if type(block) is dict:
+                        row[name] = {"nonce": block.get("nonce"), "epoch": block.get("epoch"),
+                                     "round": block.get("round"),
+                                     "v3": type(block.get("lastExecutionResult")) is dict}
+            ready = ready and row["enforced"]
+            observed.append(row)
+        record = {"enforcement_epoch": epoch, "consecutive_rounds": rounds,
+                  "bound_seconds": selected["bound_seconds"], "samples": samples, "observed": observed}
+        if ready:
+            put_new(Path(root) / "ENFORCEMENT.json", dict(record, status="ENFORCED; CONSECUTIVE ROUNDS COMMITTED"))
+            return record
+        if time.monotonic() + selected["poll_seconds"] >= deadline:
+            put_new(Path(root) / "ENFORCEMENT.json", dict(record, status="NOT ENFORCED WITHIN BOUND; NOTHING SIGNED"))
+            raise ValueError("DRWA enforcement not observed within the sealed bound; nothing signed")
+        time.sleep(selected["poll_seconds"])
+
+
+REHEARSAL_UNKNOWN_HASH = "00" * 32
+REHEARSAL_POLLS = 3
+
+
+def rehearse_receipt_window(io, row, folder):
+    """Without any signature or send: the receipt-window poll itself (same helper,
+    transport, deadline and interval rules) against a hash no node can know. Every
+    answer must be the pending 'not yet known' observation."""
+    polls = min(REHEARSAL_POLLS, row["poll_attempts"])
+    deadline = time.monotonic() + polls * 5 + max(0, polls - 1) * row["poll_interval_seconds"]
+    seen = []
+    for attempt in range(polls):
+        require(time.monotonic() < deadline, "OP01 rehearsal receipt window wall limit exceeded")
+        status = process_status(io, REHEARSAL_UNKNOWN_HASH, deadline,
+                                folder / f"LATE-REHEARSAL-PROCESS-STATUS-{attempt:04d}.json")
+        put_new(folder / f"REHEARSAL-PROCESS-STATUS-{attempt:04d}.json", status)
+        require(status.get("status") == "PENDING-NOT-YET-KNOWN",
+                "rehearsal receipt window did not observe the pending answer")
+        seen.append(status["gateway_body_sha256"])
+        if attempt + 1 < polls:
+            time.sleep(min(row["poll_interval_seconds"], max(0, deadline - time.monotonic())))
+    return {"unknown_hash": REHEARSAL_UNKNOWN_HASH, "pending_polls": len(seen), "body_sha256": seen}
+
+
 def capture_step(io, manifest, row, tx, tx_hash, prestate, folder):
     config = io.request("/network/config")["config"]
     put_new(folder / "NETWORK_CONFIG.json", config)
@@ -505,8 +700,8 @@ def capture_step(io, manifest, row, tx, tx_hash, prestate, folder):
         max(0, row["poll_attempts"] - 1) * row["poll_interval_seconds"]
     for attempt in range(row["poll_attempts"]):
         require(time.monotonic() < deadline, "OP01 receipt observation wall limit exceeded")
-        status = io.request("/transaction/" + tx_hash + "/process-status", deadline=deadline,
-                            late_path=folder / f"LATE-PROCESS-STATUS-{attempt:04d}.json")
+        status = process_status(io, tx_hash, deadline,
+                                folder / f"LATE-PROCESS-STATUS-{attempt:04d}.json")
         if time.monotonic() >= deadline:
             put_new(folder / f"LATE-PROCESS-STATUS-{attempt:04d}.json",
                     {"status": "AMBIGUOUS; NO RESEND", "response": status})
@@ -798,53 +993,46 @@ def prepare_original(plan, manifest, io, row, earlier, folder):
 
 
 def preflight_before_sign(plan, manifest, io, root):
-    """Read-only first-step boundary; never calls sign or the submission transport."""
-    root = Path(root)
-    root.mkdir(mode=0o700)
-    try:
-        require(not (io.assembly / "p7-op01-attempts/01A.json").exists(),
-                "previous OP01 original may have been submitted: 01A")
-        put_new(root / "GENESIS-READBACK.json", io.genesis_preflight(manifest, plan))
-        row = plan["steps"][0]
-        require(row["id"] == "01A", "first OP01 step differs")
-        folder = root / FOLDERS["01A"]
-        folder.mkdir(mode=0o700)
-        prestate, tx = prepare_original(plan, manifest, io, row, {}, folder)
-        put_new(root / "RESULT.json", {"status": "PRE-SIGNATURE-READY; NO SIGNING OR SUBMISSION",
-                                       "step": "01A", "prestate": prestate,
-                                       "unsigned_original": tx})
-    except Exception as exc:
-        put_new(root / "ABORT.json", {"status": "STOP; NO SIGNING OR SUBMISSION",
-                                     "error_type": type(exc).__name__, "error": str(exc)})
-        raise
+    """The execution path itself, stopped at the first signature; never signs or sends."""
+    return execute(plan, manifest, io, root, stop_before_sign=True)
 
 
-def execute(plan, manifest, io, root):
-    """Execute once; injected IO permits offline in-process transport fixtures."""
+def execute(plan, manifest, io, root, stop_before_sign=False):
+    """Execute once; injected IO permits offline in-process transport fixtures.
+
+    The rehearsal (stop_before_sign) runs this same path, journal included, and
+    stops immediately before the first signature."""
     root = Path(root)
     root.mkdir(mode=0o700)
-    attempts = Path(getattr(io, "assembly", root.parent)) / "p7-op01-attempts"
-    attempts.mkdir(mode=0o700, exist_ok=True)
     earlier = {}
     try:
+        attempts = attempt_journal(getattr(io, "assembly", root.parent))
+        await_enforcement(io, manifest, root)
         if plan.get("binding_schema") == "op01-native-keys-v1":
             put_new(root / "GENESIS-READBACK.json", io.genesis_preflight(manifest, plan))
         for row in plan["steps"]:
             ident = row["id"]
             if (attempts / (ident + ".json")).exists():
-                raise FileExistsError("previous OP01 original may have been submitted: " + ident)
+                raise PriorAttempt("previous OP01 original may have been submitted: " + ident)
             folder = root / FOLDERS[ident]
             folder.mkdir(mode=0o700)
             prestate, tx = prepare_original(plan, manifest, io, row, earlier, folder)
             breg_pre_heights = io.breg_prestate(manifest) if ident == "01D" else None
             if breg_pre_heights is not None:
                 put_new(folder / "BREG-PREHEIGHTS.json", breg_pre_heights)
+            if stop_before_sign:
+                window = rehearse_receipt_window(io, row, folder)
+                put_new(root / "RESULT.json", {"status": "PRE-SIGNATURE-READY; NO SIGNING OR SUBMISSION",
+                                               "step": ident, "prestate": prestate,
+                                               "unsigned_original": tx,
+                                               "receipt_window_rehearsal": window})
+                return {}
             signed, tx_hash = io.sign(row["signer_index"], tx)
             # Durable marker before the first network send. If any response is
             # ambiguous, even a different output directory cannot resend.
             marker = {"id": ident, "hash": tx_hash, "signed_original": signed,
                       "status": "POST MAY BE AMBIGUOUS"}
-            put_new(attempts / (ident + ".json"), marker)
+            put_durable(attempts / (ident + ".json"), marker)
             put_new(folder / "ATTEMPT.json", marker)
             captured = capture_step(io, manifest, row, signed, tx_hash, prestate, folder)
             if breg_pre_heights is not None:
@@ -872,7 +1060,8 @@ def execute(plan, manifest, io, root):
     except Exception as exc:
         put_new(root / "ABORT.json", {"completed": list(earlier),
                                      "error_type": type(exc).__name__, "error": str(exc),
-                                     "status": "STOP; NO RETRY"})
+                                     "status": ("STOP; NO SIGNING OR SUBMISSION" if stop_before_sign
+                                                else "STOP; NO RETRY")})
         raise
 
 
@@ -1017,6 +1206,8 @@ def main(argv):
     require((len(argv) == 10 and argv[1] == "execute") or
             (len(argv) == 6 and argv[1] == "preflight-before-sign"),
             "usage: p7-op01-runner.py execute ASSEMBLY MANIFEST_SHA F5_MATERIAL AUTHORITY_JSON CUSTODY OWNER REVIEW NEW_OUTPUT | preflight-before-sign ASSEMBLY MANIFEST_SHA F5_MATERIAL NEW_OUTPUT")
+    # The launch view's journal, checked exactly as below, before anything else is read.
+    attempt_journal(Path(argv[2]).resolve(strict=True))
     assembly, manifest, plan = load_selected(argv[2], argv[3])
     if argv[1] == "execute":
         execution_authority(Path(argv[5]).read_bytes(), argv[3],

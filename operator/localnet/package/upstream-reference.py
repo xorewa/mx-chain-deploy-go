@@ -167,6 +167,15 @@ def require_pair_prelaunch(reference, candidate, reference_sha256, candidate_sha
     return receipt
 
 
+def require_candidate_start_record(candidate):
+    """The pinned node launcher's own start-time refusals (start-record-check.sh: NativeHistory, native options,
+    runtime limit) on the sealed candidate, before any admission, pair work or launch (entry 316). The reference arm
+    runs the upstream node without a DRWA startup record."""
+    result=subprocess.run(["bash",str(HERE/"start-record-check.sh"),str(candidate)],capture_output=True,text=True)
+    reason=(result.stderr.strip().splitlines() or ["start-record check unavailable"])[-1]
+    require(result.returncode==0,"candidate start-time refusal before the pair launch: "+reason)
+
+
 def require_pair_staged_completion(candidate):
     """Reuse the existing unchanged actual-clock receipt/window guard."""
     subprocess.run([sys.executable,"-I","-B",str(HERE/"staged-window.py"),
@@ -912,6 +921,7 @@ def pair(reference,candidate,r_admit,c_admit,node,proxy,work):
             c["frozen_operator"]["canonical_deploy_commit"] and
             not output(["git","-C",str(deploy),"status","--porcelain","--untracked-files=all"]),
             "paired receipt guard source differs from sealed Deploy commit")
+    require_candidate_start_record(candidate)
     rsha,csha=digest(reference/"manifest.json"),digest(candidate/"manifest.json")
     admitted(r_admit,r,rsha);admitted(c_admit,c,csha)
     verify_native(reference,r,node,proxy);verify_candidate(candidate,c)

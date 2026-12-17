@@ -231,6 +231,26 @@ def request(path, payload=None, *, deadline=None, late_path=None):
     return body["data"]
 
 
+# The gateway's exact answer while no observer knows an accepted original yet
+# (proxy ErrTransactionNotFound -> HTTP 500 internal_issue).
+NOT_YET_KNOWN = {"data": None, "error": "transaction not found", "code": "internal_issue"}
+
+
+def not_yet_known(exc):
+    """A PENDING record for exactly that answer; None for every other error."""
+    if not isinstance(exc, urllib.error.HTTPError) or exc.code != 500 or exc.fp is None:
+        return None
+    raw = exc.read(4097)
+    try:
+        body = json.loads(raw)
+    except (ValueError, UnicodeError):
+        return None
+    if len(raw) > 4096 or body != NOT_YET_KNOWN:
+        return None
+    return {"status": "PENDING-NOT-YET-KNOWN", "gateway_http_status": 500, "gateway_body": body,
+            "gateway_body_sha256": hashlib.sha256(raw).hexdigest()}
+
+
 def submit(root, manifest_sha, packet_sha, row, output):
     output = Path(output)
     output.mkdir(mode=0o700)
@@ -263,9 +283,16 @@ def submit(root, manifest_sha, packet_sha, row, output):
         max(0, row["receipt_poll_attempts"] - 1) * row["receipt_poll_interval_seconds"]
     for attempt in range(row["receipt_poll_attempts"]):
         require_remaining(deadline, "native receipt observation")
-        status = request("/transaction/" + row["expected_hash"] + "/process-status",
-                         deadline=deadline,
-                         late_path=output / f"LATE-PROCESS-STATUS-{attempt:04d}.json")
+        try:
+            status = request("/transaction/" + row["expected_hash"] + "/process-status",
+                             deadline=deadline,
+                             late_path=output / f"LATE-PROCESS-STATUS-{attempt:04d}.json")
+        except urllib.error.HTTPError as exc:
+            status = not_yet_known(exc)
+            if status is None:
+                raise
+            (output / f"PENDING-PROCESS-STATUS-{attempt:04d}.json").write_text(
+                json.dumps(status, sort_keys=True) + "\n")
         if time.monotonic() >= deadline:
             (output / f"LATE-PROCESS-STATUS-{attempt:04d}.json").write_text(
                 json.dumps({"status": "AMBIGUOUS; NO RESEND", "response": status}, sort_keys=True) + "\n")
@@ -297,6 +324,26 @@ def submit(root, manifest_sha, packet_sha, row, output):
         f.write("\n")
 
 
+def campaign_gate(manifest=None):
+    """The campaign runner beside this file, which holds the shared DRWA enforcement gate.
+
+    In the sealed package layout (p7/campaign-runner.py) the bytes must be the sealed member."""
+    here = Path(__file__).resolve().parent
+    for name in ("campaign-runner.py", "p7-campaign-runner.py"):
+        source = here / name
+        if source.is_file() and not source.is_symlink():
+            if name == "campaign-runner.py" and manifest is not None:
+                raw = source.read_bytes()
+                require(manifest.get("members", {}).get("p7/campaign-runner.py") ==
+                        {"sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)},
+                        "DRWA enforcement gate is not the sealed member; nothing submitted")
+            spec = importlib.util.spec_from_file_location("p7_native_enforcement_campaign", source)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    raise ValueError("DRWA enforcement gate unavailable; nothing submitted")
+
+
 def main(argv):
     require(len(argv) in (5, 6) and argv[1] in ("preflight", "submit"),
             "usage: p7-native-runner.py preflight|submit ASSEMBLY OPERATION MANIFEST_SHA256 [NEW_OUTPUT]")
@@ -306,6 +353,11 @@ def main(argv):
         print(json.dumps({"status": "OFFLINE-READY; NO SUBMISSION", "operation": row["id"],
                           "manifest_sha256": manifest_sha, "packet_sha256": packet_sha}, sort_keys=True))
     else:
+        # C-META01: never send a DRWA original before an enforced chain; refuse at the bound.
+        gate_root = Path(argv[5] + ".enforcement")
+        gate_root.mkdir(mode=0o700)
+        manifest = json.loads((root / "manifest.json").read_bytes())
+        campaign_gate(manifest).await_drwa_enforcement(root, manifest, gate_root)
         submit(root, manifest_sha, packet_sha, row, argv[5])
 
 

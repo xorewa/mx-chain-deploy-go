@@ -19,6 +19,9 @@ This verifies descendant ancestry, produces the exact local public module zip, u
 From the **clean clone** (all variable values below are operator inputs):
 ```sh
 builder=operator/localnet/package
+# The only admitted NativeHistory selection (X65 R2, owner entry 254, synthetic localnet only); sealing refuses
+# any other or none. Sealing also runs the pinned node's start-time checks (start-record-check.sh).
+export DRWA_NATIVE_HISTORY_BYTES=8388608 DRWA_NATIVE_HISTORY_ENTRIES=32768
 bash "$builder/assemble.sh" "$NEW_ASSEMBLY" "$NODE_REPO" "$PROXY_REPO" \
     "$PROXY_COMMIT" "$MATERIAL_REPO" "$MATERIAL_COMMIT"
 # Inspect manifest and owner203-seal-only.json; this is not admission.

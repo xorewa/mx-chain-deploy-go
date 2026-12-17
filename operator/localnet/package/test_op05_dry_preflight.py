@@ -1,6 +1,7 @@
 """The OP-05 dry preflight: the same precondition code as the live step, read only, LIVE never counted as PASS."""
 import importlib.util
 import json
+import tomllib
 import os
 from pathlib import Path
 import tempfile
@@ -284,7 +285,15 @@ class RealPackageTests(unittest.TestCase):
         self.assertEqual(by_id['P09']['status'], dry.FAIL if missing else dry.PASS)
         if missing:
             self.assertEqual(by_id['P09']['evidence']['unprobed'], missing)
-        for pid in ('P01', 'P02', 'P03', 'P04', 'P05', 'P08', 'P11'):
+        # Packages sealed before every role carried the admitted NativeHistory (aa1c828) cannot be restarted
+        # persisted: the derivation refuses exactly that, and passes for packages that carry it.
+        roles = tomllib.loads((assembly / 'package/node/config/drwa-startup-record.json').read_text()).get('Roles', [])
+        if roles and all(isinstance(role.get('NativeHistory'), dict) for role in roles):
+            self.assertEqual(by_id['P03']['status'], dry.PASS, by_id['P03'])
+        else:
+            self.assertEqual(by_id['P03']['status'], dry.FAIL, by_id['P03'])
+            self.assertIn('admitted NativeHistory missing', by_id['P03']['evidence'])
+        for pid in ('P01', 'P02', 'P04', 'P05', 'P08', 'P11'):
             self.assertEqual(by_id[pid]['status'], dry.PASS, by_id[pid])
         # Packages sealed with a role set and the derived stop bound (attempt 20 onwards).
         # P12 compares the sealed stop bound itself (8 s before attempt 20: FAIL) with the close path.
