@@ -17,7 +17,7 @@ def row(kind, data, value="0"):
     address = "erd1" + "a" * 58
     return {"id": kind, "kind": kind, "expected_hash": "ab" * 32,
             "receipt_poll_attempts": 2, "receipt_poll_interval_seconds": 1,
-            "native_readbacks": [f"/address/{address}/key/aa?forced-shard-id=0&blockNonce=1"],
+            "native_readbacks": [f"/address/{address}/key/aa?blockNonce=1"],
             "signed_transaction": {"nonce": 1, "value": value, "receiver": address,
                                    "sender": address, "gasPrice": 1, "gasLimit": 100000,
                                    "data": base64.b64encode(data.encode()).decode(),
@@ -26,6 +26,18 @@ def row(kind, data, value="0"):
 
 
 class P7NativeRunnerTest(unittest.TestCase):
+    def test_round49_proxy_routes_refuse_missing_shard_and_forced_ordinary_shard(self):
+        selected = row("holder", "DRWASetEligibilityDecision@01@0a0178")
+        selected["native_readbacks"] = ["/block/by-hash/" + "ab" * 32 + "?withTxs=true"]
+        with self.assertRaisesRegex(ValueError, "readback routes unavailable"):
+            runner.validate(selected)
+        selected["native_readbacks"] = ["/block/4294967295/by-hash/" + "ab" * 32 + "?withTxs=true"]
+        runner.validate(selected)
+        selected["native_readbacks"] = ["/address/erd1" + "a" * 58 +
+                                         "/key/aa?forced-shard-id=0&blockNonce=1"]
+        with self.assertRaisesRegex(ValueError, "readback routes unavailable"):
+            runner.validate(selected)
+
     def test_selected_original_shapes(self):
         for item in (row("registration", "DRWARegisterToken@" + "aa" * 32 + "@0a0178@0a0178", "1"),
                      row("holder", "DRWASetEligibilityDecision@01@0a0178"),

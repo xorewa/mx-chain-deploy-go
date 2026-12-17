@@ -30,8 +30,8 @@ spec.loader.exec_module(native)
 IDS = [f"{number:02d}" for number in range(1, 21)]
 HASH = re.compile(r"[0-9a-f]{64}")
 HEX = re.compile(r"(?:[0-9a-f]{2})+")
-READ = re.compile(r"/(?:address/erd1[0-9a-z]{58}/(?:key/[0-9a-f]+|balance|nonce|esdt/[A-Za-z0-9-]+)\?forced-shard-id=[0-9]+&blockNonce=[0-9]+|block/by-hash/[0-9a-f]{64}\?withTxs=true|transaction/[0-9a-f]{64}\?withResults=true)")
-OBSERVER_READ = re.compile(r"/(?:block/by-nonce/[0-9]+\?withTxs=true&withLogs=true|transaction/[0-9a-f]{64}\?withResults=true|node/status|network/status|address/erd1[0-9a-z]{58}/(?:key/[0-9a-f]+|balance|nonce)\?onFinalBlock=true|proof/root-hash/[0-9a-f]{64}/address/erd1[0-9a-z]{58}(?:/key/[0-9a-f]+)?)")
+READ = re.compile(r"/(?:address/erd1lllllllllllllllllllllllllllllllllllllllllllllllllllsckry7t/(?:key/[0-9a-f]+|balance|nonce|esdt/[A-Za-z0-9-]+)\?forced-shard-id=(?:[0-2]|4294967295)&blockNonce=[0-9]+|address/erd1[0-9a-z]{58}/(?:key/[0-9a-f]+|balance|nonce|esdt/[A-Za-z0-9-]+)\?blockNonce=[0-9]+|block/(?:[0-2]|4294967295)/by-hash/[0-9a-f]{64}\?withTxs=true|transaction/[0-9a-f]{64}\?withResults=true)")
+OBSERVER_READ = re.compile(r"/(?:block/by-nonce/[0-9]+\?withTxs=true&withLogs=true|block/by-hash/[0-9a-f]{64}\?withTxs=true|transaction/[0-9a-f]{64}\?withResults=true|node/status|network/status|address/erd1[0-9a-z]{58}(?:/(?:key/[0-9a-f]+|balance))?\?onFinalBlock=true|proof/root-hash/[0-9a-f]{64}/address/erd1[0-9a-z]{58}(?:/key/[0-9a-f]+)?)")
 
 
 def require(ok, reason):

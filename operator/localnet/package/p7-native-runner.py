@@ -155,8 +155,9 @@ def validate(row):
             "selected receipt observation bound unavailable")
     reads = row.get("native_readbacks")
     require(isinstance(reads, list) and reads and all(type(x) is str and
-            (re.fullmatch(r"/address/erd1[0-9a-z]{58}/key/[0-9a-f]+\?forced-shard-id=[0-9]+&blockNonce=[0-9]+", x) or
-             re.fullmatch(r"/block/by-hash/[0-9a-f]{64}\?withTxs=true", x)) for x in reads),
+            (re.fullmatch(r"/address/erd1lllllllllllllllllllllllllllllllllllllllllllllllllllsckry7t/key/[0-9a-f]+\?forced-shard-id=(?:[0-2]|4294967295)&blockNonce=[0-9]+", x) or
+             re.fullmatch(r"/address/erd1[0-9a-z]{58}/key/[0-9a-f]+\?blockNonce=[0-9]+", x) or
+             re.fullmatch(r"/block/(?:[0-2]|4294967295)/by-hash/[0-9a-f]{64}\?withTxs=true", x)) for x in reads),
             "selected native readback routes unavailable")
 
 

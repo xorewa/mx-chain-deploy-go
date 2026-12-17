@@ -185,7 +185,7 @@ def report_reassignment_reconciliation(changes,reconcile=reconcile_reassignments
   raise RuntimeError('post-reassignment continuation or observer reconciliation failed')
  return status
 
-def snapshot(placements=None):
+def snapshot(placements=None, role_progress=None):
  rows={}
  for i,shard in enumerate([0,1,2,4294967295]):
   d=get(10000+i,'/node/status')['data']['metrics']
@@ -193,6 +193,8 @@ def snapshot(placements=None):
            'nonce':d['erd_nonce'],'connectedNodes':d.get('erd_connected_nodes')}
   require(d['erd_shard_id']==shard,'observer shard',d['erd_shard_id'],shard,**context)
   require(d['erd_is_syncing']==0,'observer syncing',d['erd_is_syncing'],0,**context)
+  if role_progress is not None:
+   role_progress[f'observer{i}']=(d['erd_epoch_number'],d['erd_current_round'])
   rows[str(shard)]={'round':d['erd_current_round'],'nonce':d['erd_nonce'],'highest_final_nonce':d.get('erd_highest_final_nonce')}
  for i in range(8):
   d=get(9500+i,'/node/status')['data']['metrics']
@@ -200,6 +202,8 @@ def snapshot(placements=None):
            'shard':d.get('erd_shard_id'),'connectedNodes':d.get('erd_connected_nodes')}
   require(d['erd_is_syncing']==0,'validator syncing',d['erd_is_syncing'],0,**context)
   require(d['erd_nonce']>=1,'validator nonce',d['erd_nonce'],{'minimum':1},**context)
+  if role_progress is not None:
+   role_progress[f'validator{i}']=(d['erd_epoch_number'],d['erd_current_round'])
   if placements is not None: placements.append(validator_placement(f'validator{i}',d))
  return rows
 def confirm_termui_shard1(cmd, timeout=20, pane_target='sp2-termui:0.0'):
@@ -375,22 +379,51 @@ def visibility_receipt(cmd,manifest,package_root):
  image=executing_termui_image(pane['pane_pid'],termui_command,root/'node',expected,digest)
  return {'termui_shard1':True,'sessions':sessions,'termui':{'target_endpoint':target,'observed_command':expected,'selected_package_binary_sha256':digest,**image}}
 
+def v3_rehearsal_progress(first, current, selection):
+ if selection != {'activation_epoch':2,'activation_round':40,'minimum_rounds_per_role':20}:
+  raise ValueError('EXT-3 V3 rehearsal selection differs')
+ if set(current)!={f'{kind}{i}' for kind,count in (('observer',4),('validator',8)) for i in range(count)}:
+  raise ValueError('EXT-3 V3 role census differs')
+ for role,(epoch,round_number) in current.items():
+  if epoch>=2 and round_number>=40:
+   first.setdefault(role,round_number)
+ return len(first)==12 and all(current[role][0]>=2 and current[role][1]-first[role]>=20 for role in first)
+
 def main():
+ try:
+  with (Path(__file__).resolve().parent/'manifest.json').open() as f:
+   selection=json.load(f).get('ext3_v3_rehearsal')
+ except FileNotFoundError:
+  # The existing ordinary receipt check below owns the missing-manifest
+  # refusal, after its normal observation and reconciliation sequence.
+  selection=None
+ if selection is not None and selection!={'activation_epoch':2,'activation_round':40,'minimum_rounds_per_role':20}:
+  raise RuntimeError('EXT-3 V3 rehearsal selection differs')
+ first_v3={}
  previous=[]
  start=snapshot(previous)
  print(json.dumps({'kind':'passive-epoch-initial-placements','validatorPlacements':previous},
                   sort_keys=True),flush=True)
- deadline=time.monotonic()+180
+ deadline=time.monotonic()+(540 if selection is not None else 180)
  changes=[]
  while True:
   count=listeners()
   current=[]
-  h=snapshot(current)
+  if selection is None:
+   h=snapshot(current)
+  else:
+   role_progress={}
+   h=snapshot(current,role_progress)
   changes.extend(observed_reassignments(previous,current))
   print(json.dumps({'sample_unix':time.time(),'listeners':count,'heights':h,
                     'validatorPlacements':current}),flush=True)
   previous=current
-  if all(h[k]['round']-start[k]['round']>=20 and h[k]['nonce']-start[k]['nonce']>=20 for k in start): break
+  if selection is None:
+   if all(h[k]['round']-start[k]['round']>=20 and h[k]['nonce']-start[k]['nonce']>=20 for k in start): break
+  elif v3_rehearsal_progress(first_v3,role_progress,selection):
+   print(json.dumps({'kind':'ext3-v3-original-rounds','first_v3_round':first_v3,
+                     'last':role_progress,'minimum_rounds_per_role':20},sort_keys=True),flush=True)
+   break
   if time.monotonic()>=deadline:raise RuntimeError('20 rounds of observed block production not achieved')
   time.sleep(6)
  print(json.dumps({'kind':'passive-epoch-reassignment',

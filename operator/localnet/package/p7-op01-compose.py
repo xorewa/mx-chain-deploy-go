@@ -101,8 +101,8 @@ def load(path):
 def economic(row):
     labels = ("pre-balance", "pre-nonce", "payer-balance", "fee", "refund", "fee-accumulator")
     paths = ("/prestate/balance", "/prestate/nonce", "/readbacks/payer/data/balance",
-             "/receipt/transaction/fee", "/receipt/transaction/refund",
-             "/readbacks/accumulator/data/fee_delta")
+             "/receipt/transaction/fee", "/settlement/refund",
+             "/readbacks/accumulator/data/block/accumulatedFees")
     found = row.get("oracle")
     need(type(found) is list and [item.get("id") for item in found] == list(labels),
          "X70 exact C04 oracle fields absent")
@@ -116,7 +116,7 @@ def oracle(econ, last):
     assertions = [
         {"id": "native-result", "kind": "eq", "left": "/receipt/transaction/status", "expected": "success"},
         {"id": "finality", "kind": "eq", "left": "/finality/canonical", "expected": True},
-        {"id": "header-root", "kind": "same", "left": "/root_hash", "right": "/header/rootHash"},
+        {"id": "header-root", "kind": "same", "left": "/root_hash", "right": "/header/stateRootHash"},
         {"id": "native-record", "kind": "present", "left": "/native_record/value"},
         {"id": "receipt", "kind": "same", "left": "/tx_hash", "right": "/receipt/transaction/hash"},
         {"id": "account-proof", "kind": "present", "left": "/readbacks/account-proof/data/proof"},
@@ -234,11 +234,11 @@ def compose(node, c04, proofs, g6, selection, node_sha, c04_sha, proof_sha):
                      "readbacks": [
                          {"id": "payer", "source": "observer1", "route":
                           f"/address/{address}/balance?onFinalBlock=true"},
-                         {"id": "native", "source": "gateway", "route":
+                         {"id": "native", "source": "observer3", "route":
                           "/block/by-hash/{block_hash}?withTxs=true"},
                          {"id": "account-proof", "source": "observer1", "route":
                           f"/proof/root-hash/{{payer_root_hash}}/address/{address}"},
-                         {"id": "accumulator", "source": "gateway", "route":
+                         {"id": "accumulator", "source": "observer3", "route":
                           "/block/by-hash/{block_hash}?withTxs=true"}]})
     plan = {"schema": "p7-op01-four-step-v1", "scope": "SYNTHETIC-LOOPBACK-ONLY",
             "binding_schema": "op01-native-keys-v1", "programme_hex": bound.PROGRAMME.hex(),

@@ -16,8 +16,8 @@ spec.loader.exec_module(campaign)
 
 def operation():
     return {"id": "01", "authority": "F09-01", "steps": [
-        {"id": "before", "kind": "read", "paths": ["/block/by-hash/" + "ab" * 32 + "?withTxs=true"]},
-        {"id": "after", "kind": "read", "paths": ["/block/by-hash/" + "cd" * 32 + "?withTxs=true"]}],
+        {"id": "before", "kind": "read", "paths": ["/block/4294967295/by-hash/" + "ab" * 32 + "?withTxs=true"]},
+        {"id": "after", "kind": "read", "paths": ["/block/4294967295/by-hash/" + "cd" * 32 + "?withTxs=true"]}],
         "assertions": [{"kind": "integer-delta", "left": "/after/balance",
                         "right": "/before/balance", "expected": 4}]}
 

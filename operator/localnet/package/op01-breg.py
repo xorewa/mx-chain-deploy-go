@@ -147,6 +147,23 @@ def verify_trie(root, key, nodes):
     raise ValueError("B_reg tampered account/data proof")
 
 
+def logical_leaf_matches(raw, key, address, value):
+    """Bind the API's logical value to either native data-trie leaf encoding.
+
+    NotSpecified stores value || key || account address. AutoBalanceEnabled
+    stores TrieLeafData(Value, Key, Address); RetrieveValue removes metadata.
+    The key and owner must match exactly, not merely a trailing byte count.
+    """
+    if raw == value + key + address:
+        return True
+    try:
+        fields = proto(raw)
+        return set(fields) == {1, 2, 3} and one(fields, 1, 2) == value and \
+            one(fields, 2, 2) == key and one(fields, 3, 2) == address
+    except ValueError:
+        return False
+
+
 def miniblocks(values):
     out = []
     for value in values:
@@ -207,9 +224,11 @@ def proof(manifest, shard, root, key, fetch=path):
     # a separately returned value. Extract the account's data root and data
     # value from the actual last leaf nodes of the verified paths.
     account = proto(account_value)
-    need(one(account, 4, 2) == bytes.fromhex(data_root) and
-         data_value == bytes.fromhex(value),
-         "B_reg proof leaf value or account data root differs")
+    need(one(account, 4, 2) == bytes.fromhex(data_root),
+         "B_reg account data root differs")
+    need(logical_leaf_matches(data_value, bytes.fromhex(key), bytes([255]) * 32,
+                              bytes.fromhex(value)),
+         "B_reg proof leaf value differs")
     return observed
 
 

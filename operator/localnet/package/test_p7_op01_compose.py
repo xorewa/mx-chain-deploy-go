@@ -39,8 +39,8 @@ def fixture():
                               "IssuerAdmissionGas": 185000000, "IntentGas": 351000000}}
     labels = ("pre-balance", "pre-nonce", "payer-balance", "fee", "refund", "fee-accumulator")
     paths = ("/prestate/balance", "/prestate/nonce", "/readbacks/payer/data/balance",
-             "/receipt/transaction/fee", "/receipt/transaction/refund",
-             "/readbacks/accumulator/data/fee_delta")
+             "/receipt/transaction/fee", "/settlement/refund",
+             "/readbacks/accumulator/data/block/accumulatedFees")
     c04 = {"schema": "p7-op01-c04-v1", "steps": [
         {"id": ident, "gas_price": 1, "gas_limit": 1000000,
          "value": "1000" if ident == "01D" else "0",

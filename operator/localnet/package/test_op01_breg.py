@@ -20,7 +20,8 @@ def field(number, value):
 
 
 def proof_for(key, value):
-    data_leaf = field(1, b.trie_key(key)) + field(2, value) + b"\x01"
+    data_leaf = (field(1, b.trie_key(key)) +
+                 field(2, value + key + bytes([255]) * 32) + b"\x01")
     data_root = b.h(data_leaf)
     account = field(4, bytes.fromhex(data_root))
     main_leaf = field(1, b.trie_key(bytes([255]) * 32)) + field(2, account) + b"\x01"
@@ -137,6 +138,33 @@ class PublicChain:
 
 
 class BReg(unittest.TestCase):
+    def test_native_logical_value_and_two_independent_refusals(self):
+        key, value = b"G6", b"admitted appointment"
+        root, witness = proof_for(key, value)
+        fetch = lambda *_: witness
+        self.assertEqual(b.proof({}, 3, root, key.hex(), fetch)["value"], value.hex())
+        foreign = {**witness, "value": b"foreign appointment".hex()}
+        with self.assertRaisesRegex(ValueError, "proof leaf value differs"):
+            b.proof({}, 3, root, key.hex(), lambda *_: foreign)
+        foreign = {**witness, "dataTrieRootHash": "00" * 32}
+        with self.assertRaisesRegex(ValueError, "tampered account/data proof"):
+            b.proof({}, 3, root, key.hex(), lambda *_: foreign)
+        # A valid data proof under another account root must fail the separate
+        # account-root comparison, even when its API value is unchanged.
+        other_root, foreign = alternate_account_root(witness)
+        account_leaf = bytes.fromhex(foreign["proofs"]["mainProof"][-1])
+        account = b.one(b.proto(account_leaf[:-1]), 2, 2)
+        wrong = field(4, bytes.fromhex("00" * 32))
+        changed_leaf = field(1, b.trie_key(bytes([255]) * 32)) + field(2, wrong) + b"\x01"
+        foreign = {**witness, "proofs": {**witness["proofs"], "mainProof": [changed_leaf.hex()]}}
+        with self.assertRaisesRegex(ValueError, "account data root differs"):
+            b.proof({}, 3, b.h(changed_leaf), key.hex(), lambda *_: foreign)
+        self.assertFalse(b.logical_leaf_matches(value + key + b"0" * 32, key,
+                                                bytes([255]) * 32, value))
+        encoded = field(1, value) + field(2, key) + field(3, bytes([255]) * 32)
+        self.assertTrue(b.logical_leaf_matches(encoded, key, bytes([255]) * 32, value))
+        self.assertFalse(b.logical_leaf_matches(encoded, key + b"x", bytes([255]) * 32, value))
+
     def test_high_submission_height_replays_only_its_own_window(self):
         world = PublicChain(height=501)
         routes = []

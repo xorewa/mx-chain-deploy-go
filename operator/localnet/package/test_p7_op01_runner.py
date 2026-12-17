@@ -16,6 +16,14 @@ spec.loader.exec_module(runner)
 proof_spec = importlib.util.spec_from_file_location("op01_breg_proof", MODULE.with_name("op01-breg.py"))
 proof_module = importlib.util.module_from_spec(proof_spec)
 proof_spec.loader.exec_module(proof_module)
+
+
+def leaf_value(value, key_hex, address):
+    owner = (bytes([255]) * 32 if address == runner.SYSTEM_ACCOUNT else
+             bytes([0] * 9 + [1] + [0] * 19 + [2, 255, 255]))
+    raw = bytes.fromhex(value) + bytes.fromhex(key_hex) + owner
+    return (proof_module.records.varint(2 << 3 | 2) +
+            proof_module.records.varint(len(raw)) + raw + b"\x01").hex()
 native_spec = importlib.util.spec_from_file_location("p7_native_op01_transport", MODULE.with_name("p7-native-runner.py"))
 native_transport = importlib.util.module_from_spec(native_spec)
 native_spec.loader.exec_module(native_transport)
@@ -37,14 +45,14 @@ def plan():
             {"id": "header-root", "kind": "same", "left": "/root_hash", "right": "/header/stateRootHash"},
             {"id": "payer-balance", "kind": "integer-eq", "left": "/readbacks/payer/data/balance", "expected": 1000 - number * 10},
             {"id": "fee", "kind": "integer-eq", "left": "/receipt/transaction/fee", "expected": 10},
-            {"id": "refund", "kind": "integer-eq", "left": "/receipt/transaction/refund", "expected": 2},
+            {"id": "refund", "kind": "integer-eq", "left": "/settlement/refund", "expected": 2},
             {"id": "native-record", "kind": "present", "left": "/native_record/value"},
             {"id": "receipt", "kind": "same", "left": "/tx_hash", "right": "/receipt/transaction/hash"},
             {"id": "account-proof", "kind": "present", "left": "/readbacks/account-proof/data/proof"},
             {"id": "native-decoded", "kind": "eq", "left": "/decoded_record/verified", "expected": True},
             {"id": "pre-balance", "kind": "integer-eq", "left": "/prestate/balance", "expected": 1000 - (number - 1) * 10},
             {"id": "pre-nonce", "kind": "integer-eq", "left": "/prestate/nonce", "expected": number},
-            {"id": "fee-accumulator", "kind": "integer-eq", "left": "/readbacks/accumulator/data/fee_delta", "expected": 10},
+            {"id": "fee-accumulator", "kind": "integer-eq", "left": "/readbacks/accumulator/data/block/accumulatedFees", "expected": 10},
         ]
         if ident == "01D":
             oracle += [
@@ -54,7 +62,7 @@ def plan():
         rows.append({"id": ident, "call": call, "signer_index": signer,
                      "sender": runner.ADDR[signer], "receiver": runner.ESDT_SYSTEM_CONTRACT,
                      "arguments": args, "nonce": number, "value": "1000" if ident == "01D" else "0",
-                     "gas_price": 1, "gas_limit": 1000000, "poll_attempts": 2,
+                     "gas_price": 1, "gas_limit": 12, "poll_attempts": 2,
                      "poll_interval_seconds": 1, "observer": "observer0", "oracle": oracle,
                      "native_record_key": "aa", "native_record_observer": "observer3",
                      "record_context": {"fixture": "synthetic in-process only"},
@@ -108,13 +116,14 @@ class FixtureIO:
             index = len(self.posted)
             return {"transaction": {**self.current, "hash": f"{index:064x}",
                     "status": "success", "blockHash": f"{index + 100:064x}",
-                    "blockNonce": index, "fee": "10", "refund": "2"}}
+                    "blockNonce": index, "fee": "10", "initiallyPaidFee": "12"}}
         if path.endswith("/balance?onFinalBlock=true"):
             return {"balance": str(1000 - len(self.posted) * 10),
                     "blockInfo": {"nonce": len(self.posted), "hash": f"{len(self.posted) + 100:064x}", "rootHash": "dc" * 32}}
         if path.startswith("/block/by-hash/"):
             index = len(self.posted)
-            return {"value": f"{index + 10:02x}", "first_leg": "REGISTRATION_APPLIED", "fee_delta": "10",
+            return {"value": f"{index + 10:02x}", "first_leg": "REGISTRATION_APPLIED",
+                    "block": {"accumulatedFees": "10"},
                     "selected_meta_context": "ab"}
         if path.startswith("/proof/root-hash/"):
             return {"proof": ["ab"]}
@@ -138,7 +147,8 @@ class FixtureIO:
                 return {"proof": ["ab"], "value": "cd"}
             account = bytes([0x22, 32]) + bytes.fromhex("ef" * 32)
             main = (bytes([0x12, len(account)]) + account + b"\x01").hex()
-            data = (b"\x12\x01" + bytes([index + 10]) + b"\x01").hex()
+            address = path.split("/address/", 1)[1].split("/key/", 1)[0]
+            data = leaf_value(f"{index + 10:02x}", path.rsplit("/key/", 1)[1], address)
             return {"value": f"{index + 10:02x}", "dataTrieRootHash": "ef" * 32,
                     "proofs": {"mainProof": [main], "dataTrieProof": [data]}}
         return {"block": {"hash": f"{index + 100:064x}", "status": "on-chain",
@@ -170,6 +180,53 @@ class FixtureIO:
 
 
 class FourStepFixtureTest(unittest.TestCase):
+    def test_round49_account_prestate_uses_one_response_and_refuses_wrong_coordinate(self):
+        selected = plan()["steps"][0]
+        address = selected["sender"]
+        route = f"/address/{address}?onFinalBlock=true"
+        io = runner.NativeIO.__new__(runner.NativeIO)
+        replies = []
+
+        def observe(_manifest, role, path):
+            replies.append((role, path))
+            return {"account": {"address": address, "nonce": 0, "balance": "1000"},
+                    "blockInfo": {"nonce": 2, "hash": "ab" * 32, "rootHash": "cd" * 32}}
+
+        io.observe = observe
+        observed = io.prestate({}, selected)
+        self.assertEqual((observed["nonce"], observed["balance"]), (0, "1000"))
+        self.assertEqual(replies, [(selected["payer_observer"], route)])
+        for mutant in (lambda value: value["account"].update(address=runner.ADDR[1]),
+                       lambda value: value["blockInfo"].pop("rootHash")):
+            altered = observe(None, None, None)
+            mutant(altered)
+            io.observe = lambda _manifest, _role, _path, item=altered: item
+            with self.assertRaisesRegex(ValueError, "one final coordinate"):
+                io.prestate({}, selected)
+
+    def test_round49_receipt_has_derived_refund_and_node_block_fee_field(self):
+        class DirectBlock(FixtureIO):
+            def observe(self, manifest, role, path):
+                if path.startswith("/block/by-hash/"):
+                    self.assert_role = role
+                    return {"block": {"accumulatedFees": "10"}, "value": "0b"}
+                return super().observe(manifest, role, path)
+
+        selected = plan()["steps"][0]
+        for entry in selected["readbacks"]:
+            if entry["id"] in ("native", "accumulator"):
+                entry["source"] = "observer3"
+        io = DirectBlock()
+        signed, tx_hash = io.sign(0, runner.unsigned(selected, plan(), {}, io.prestate({}, selected)))
+        with tempfile.TemporaryDirectory() as folder:
+            capture = runner.capture_step(io, {}, selected, signed, tx_hash,
+                                          io.prestate({}, selected), Path(folder))
+            self.assertEqual(capture["settlement"]["refund"], 2)
+            self.assertNotIn("refund", capture["receipt"]["transaction"])
+            self.assertEqual(capture["readbacks"]["accumulator"]["data"]["block"]["accumulatedFees"], "10")
+            self.assertEqual(io.assert_role, "observer3")
+            self.assertTrue((Path(folder) / "SETTLEMENT.json").is_file())
+
     def test_preflight_reaches_unsigned_first_step_without_sign_or_send(self):
         class ReadOnly(FixtureIO):
             def __init__(self, assembly):
@@ -552,7 +609,7 @@ class FourStepFixtureTest(unittest.TestCase):
             def observe(self, manifest, role, path):
                 account = bytes([0x22, 32]) + bytes.fromhex("ef" * 32)
                 main = (bytes([0x12, len(account)]) + account + b"\x01").hex()
-                data = b"\x12\x01\x01\x01".hex()
+                data = leaf_value("01", "aa", runner.SYSTEM_ACCOUNT)
                 if path == "/network/status":
                     return {"status": {"erd_highest_final_nonce": 3}}
                 if path.startswith("/block/by-nonce/"):

@@ -103,7 +103,7 @@ if (pkg/'p7/op01-runner.py').is_file():
  expected_public='9524eda9abf03fd67d5013d223d8332140a8bfd4c483e95dcf76428de3acb5d1'
  expected_selection='9320500a59c9f9a83f7ef62f5ac529cdeb410616ccd6713a9442677389ae38dd'
  expected_template='757b6287bee24bd9ec8bb47bf0f157c3e1d10953de854009a8f44c8a35bc8f5d'
- expected_inventory='eff0469b0e7cfcd69f2612801de59c81e5653c2b79e6af7d9910126ce0ca9b39'
+ expected_inventory='f7907a9936429a86923d8f89485562fc154598be74d66bedfdae0d0b2f2d0b98'
  if (not (pkg/'p7/op01-base-profile.json').is_file() or
      digest(pkg/'p7/op01-base-profile.json')!=expected_base or
      not (pkg/'p7/op01-genesis-appointment.bin').is_file() or
@@ -194,6 +194,19 @@ script=node_source/'scripts/testnet'
 op={'preflight':{'argv':['/bin/bash',str(script/'preflight.sh'),'--expect-package-sha256',native],'cwd':str(pkg),'timeout_seconds':30},'start':{'argv':['/bin/bash',str(script/'start.sh'),'--expect-package-sha256',native],'cwd':str(pkg),'timeout_seconds':120},'health':{'argv':['/bin/bash',str(assembly/'monitor.sh')],'cwd':str(pkg),'timeout_seconds':300},'shutdown':{'argv':['/bin/bash',str(script/'stop.sh')],'cwd':str(pkg),'timeout_seconds':60}}
 window_open = genesis-1200 if mode == QUALIFICATION else genesis-240
 manifest={'schema':'f3-sealed-localnet-manifest-v1','package_root':str(pkg),'native_package_identity':{'sha256':native},'member_count':len(members),'members':members,'frozen_operator':frozen,'node':json.loads((cfg/'release.json').read_text())['native_source']['node'],'roles':roles,'clock':{'genesis_start':genesis,'operator_window':[window_open,genesis-15]},'termui':{'target_endpoint':'127.0.0.1:10001','argv':['./termui','--address','127.0.0.1:10001']},'tmux_socket':str(tmux_socket),'sessions':list(NATIVE_TMUX_SESSIONS),'proxy':{'loopback':'127.0.0.1:7950'},'gas_schedule':{'active_file':str(gas),'generated_sha256':digest(gas),'section_sha256':hashlib.sha256(b'[DRWACarrierCost]'+sec).hexdigest()},'operator_env':{'LOCAL_OVERRIDES':str(pkg/'local-overrides.sh'),'NATIVE_DRWA_STARTUP_RECORD':anchor,'NATIVE_DRWA_OVERLAY':str(cfg/'drwa.toml')},'operator_argv':op,'monitor_sha256':digest(assembly/'monitor.sh'),'monitor_python_sha256':digest(assembly/'monitor.py'),'scope':'owner-entry-154-synthetic-localnet-only','overlay_sha256':digest(cfg/'drwa.toml')}
+ext3_rehearsal=os.environ.get('DRWA_EXT3_V3_REHEARSAL','')
+if ext3_rehearsal not in ('','1'):
+ raise ValueError('unknown EXT-3 rehearsal selection')
+if ext3_rehearsal:
+ if mode!='ordinary' or os.environ.get('DRWA_ORDINARY_TRANSACTIONS','0')!='0' or os.environ.get('DRWA_LIFECYCLE_PROOF','0')!='0':
+  raise ValueError('EXT-3 read-only rehearsal refuses transactions or lifecycle selection')
+ epochs=tomllib.loads((cfg/'enableEpochs.toml').read_text())
+ rounds=tomllib.loads((cfg/'enableRounds.toml').read_text())
+ if (epochs['EnableEpochs']['SupernovaEnableEpoch']!=2 or
+     rounds['RoundActivations']['SupernovaEnableRound']['Round']!='40'):
+  raise ValueError('EXT-3 rehearsal activation differs from selected native configuration')
+ manifest['ext3_v3_rehearsal']={'activation_epoch':2,'activation_round':40,'minimum_rounds_per_role':20}
+ manifest['operator_argv']['health']['timeout_seconds']=600
 if qualification is not None:
  manifest['node_build_selection']=bound_selection(qualification,release,manifest['node'],members['node/node'])
  manifest['d16_native_receipt_contract']=NATIVE_RECEIPT_CONTRACT

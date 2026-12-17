@@ -1,0 +1,40 @@
+{
+  "node_commit": "8fc4787aa65859ea1ecdd56529a3898854da8f7d",
+  "proxy_commit": "77e21eb598b1d87f507ab5edc108c06d30339fd5",
+  "callsite_sha256": "fd9ba75d6578af2668388071b3579f35efcf227aa840833680697d011d47255e",
+  "source_sha256": {
+    "node/api/groups/addressGroup.go": "abcc15d9278b4cae1299f91e45157f6136a4cce0ba8d25148bb6170a3301c679",
+    "node/api/groups/blockGroup.go": "b9bc385155ca91b7bd1c1067b061361e721b32c2f47a9f7988ebaeafcd3b5076",
+    "node/api/groups/internalGroup.go": "5b5e8f84dcfe46a2519aaba9e2134b90ff08bcd3e1a2bc1628c0abdf1340531f",
+    "node/api/groups/proofGroup.go": "e0c21efb1b025aa98f79f763311166c9162b803045067e2611e12faf52198f22",
+    "node/api/groups/networkGroup.go": "437c392e1e43b48e530ff0beee78f8115c2169760883d025b9195de2ee93b7f9",
+    "node/api/groups/nodeGroup.go": "1b973032b2558f783d55a65ce79be319b1b64472bf99b0739828dbaa9db75358",
+    "node/api/groups/transactionGroup.go": "f57bb6a2f2814a85f4d9d075cbff18df97df68a00362fffba1031e127cc36ee3",
+    "proxy/api/groups/baseAccountsGroup.go": "7eb4c336a4427bb303848cdd8762cd8b8f02599bff2fa8d8a270b0ab198a839e",
+    "proxy/api/groups/baseBlockGroup.go": "fcddefbe121e7d7fc1e8510fd5919458b7ac1b0cf454a5ebc1c053d178adce66",
+    "proxy/api/groups/baseNetworkGroup.go": "2d879e16ac96544b4e6969cb2a15400e38eaec83cb74ce5c6504f7c681f25004",
+    "proxy/api/groups/baseTransactionGroup.go": "fc827c160278539bd5bfd94ced12a2bfafda909e5a3c9c4441889f4c566cb4a1"
+  },
+  "routes": [
+    ["node", "GET", "/address/:address", "onFinalBlock", "account:object,account.address:string,account.nonce:integer,account.balance:decimal-string,blockInfo:object"],
+    ["node", "GET", "/address/:address/balance", "onFinalBlock", "balance:decimal-string,blockInfo:object"],
+    ["node", "GET", "/address/:address/key/:key", "onFinalBlock", "value:hex-string,blockInfo:object"],
+    ["node", "GET", "/proof/root-hash/:roothash/address/:address", "", "proof:hex-string-array,value:hex-string"],
+    ["node", "GET", "/proof/root-hash/:roothash/address/:address/key/:key", "", "proofs:object,proofs.mainProof:hex-string-array,proofs.dataTrieProof:hex-string-array,value:hex-string,dataTrieRootHash:hex-string"],
+    ["node", "POST", "/proof/verify", "", "ok:boolean"],
+    ["node", "GET", "/block/by-nonce/:nonce", "withTxs,withLogs", "block:object,block.hash:hex-string,block.nonce:integer,block.stateRootHash:hex-string,block.accumulatedFees:optional-decimal-string"],
+    ["node", "GET", "/block/by-hash/:hash", "withTxs", "block:object,block.hash:hex-string,block.nonce:integer,block.stateRootHash:hex-string,block.accumulatedFees:optional-decimal-string"],
+    ["node", "GET", "/internal/raw/metablock/by-hash/:hash", "", "block:base64-string"],
+    ["node", "GET", "/internal/raw/shardblock/by-hash/:hash", "", "block:base64-string"],
+    ["node", "GET", "/internal/json/metablock/by-hash/:hash", "", "block:object"],
+    ["node", "GET", "/internal/json/shardblock/by-hash/:hash", "", "block:object"],
+    ["node", "GET", "/network/status", "", "status:object,status.erd_highest_final_nonce:integer"],
+    ["node", "GET", "/node/status", "", "metrics:object"],
+    ["proxy", "GET", "/block/:shard/by-hash/:hash", "withTxs", "block:object; shard must be 0,1,2,or 4294967295"],
+    ["proxy", "GET", "/address/:address/key/:key", "forced-shard-id,blockNonce", "value:hex-string,blockInfo:object; forced shard only for system account"],
+    ["proxy", "GET", "/network/config", "", "config:object,config.erd_chain_id:string"],
+    ["proxy", "POST", "/transaction/send", "", "txHash:hex-string"],
+    ["proxy", "GET", "/transaction/:txhash/process-status", "", "status:string,reason:string"],
+    ["proxy", "GET", "/transaction/:txhash", "withResults", "transaction:object,transaction.hash:hex-string,transaction.status:string,transaction.blockHash:optional-hex-string,transaction.blockNonce:optional-integer,transaction.fee:optional-decimal-string,transaction.initiallyPaidFee:optional-decimal-string,transaction.smartContractResults:optional-array"]
+  ]
+}

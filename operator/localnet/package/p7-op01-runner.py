@@ -35,7 +35,7 @@ ESDT_SYSTEM_CONTRACT = "erd1qqqqqqqqqqqqqqqpqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqzllls
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 HEX = re.compile(r"(?:[0-9a-f]{2})+\Z")
 DEC = re.compile(r"(?:0|[1-9][0-9]*)\Z")
-ROUTE = re.compile(r"/(?:address/erd1[0-9a-z]{58}/(?:key/[0-9a-f]+|balance|nonce)\?onFinalBlock=true|proof/root-hash/[0-9a-f]{64}/address/erd1[0-9a-z]{58}(?:/key/[0-9a-f]+)?|block/by-hash/[0-9a-f]{64}\?withTxs=true|transaction/[0-9a-f]{64}\?withResults=true)\Z")
+ROUTE = re.compile(r"/(?:address/erd1[0-9a-z]{58}/(?:key/[0-9a-f]+|balance)?\?onFinalBlock=true|proof/root-hash/[0-9a-f]{64}/address/erd1[0-9a-z]{58}(?:/key/[0-9a-f]+)?|block/by-hash/[0-9a-f]{64}\?withTxs=true|transaction/[0-9a-f]{64}\?withResults=true)\Z")
 
 
 def require(ok, message):
@@ -103,8 +103,8 @@ def check_oracle(capture, assertions, step_id):
                        "pre-balance": "/prestate/balance",
                        "pre-nonce": "/prestate/nonce",
                        "fee": "/receipt/transaction/fee",
-                       "refund": "/receipt/transaction/refund",
-                       "fee-accumulator": "/readbacks/accumulator/data/fee_delta",
+                       "refund": "/settlement/refund",
+                       "fee-accumulator": "/readbacks/accumulator/data/block/accumulatedFees",
                        "native-record": "/native_record/value",
                        "account-proof": "/readbacks/account-proof/data/proof"}
         if item["id"] in fixed_paths:
@@ -216,6 +216,21 @@ def validate_plan(plan):
         require({"native", "payer", "account-proof"} <=
                 {entry.get("id") for entry in row["readbacks"] if type(entry) is dict},
                 "committed native, payer or account proof readback absent")
+        if exact:
+            for entry in row["readbacks"]:
+                require(type(entry) is dict and set(entry) == {"id", "route", "source"} and
+                        type(entry["route"]) is str and
+                        ((entry["source"] == "observer3" and
+                          entry["route"] == "/block/by-hash/{block_hash}?withTxs=true")
+                         if entry["id"] in ("native", "accumulator") else
+                         (entry["source"] == row["payer_observer"] and
+                          entry["route"] == f"/address/{row['sender']}/balance?onFinalBlock=true")
+                         if entry["id"] == "payer" else
+                         (entry["source"] == row["payer_observer"] and
+                          entry["route"] ==
+                          f"/proof/root-hash/{{payer_root_hash}}/address/{row['sender']}")
+                         if entry["id"] == "account-proof" else False),
+                        "OP01 selected readback has no Round 49 route: " + ident)
         require(type(row.get("poll_attempts")) is int and 1 <= row["poll_attempts"] <= 3600 and
                 type(row.get("poll_interval_seconds")) is int and 1 <= row["poll_interval_seconds"] <= 3600,
                 "receipt observation bound unavailable")
@@ -327,14 +342,18 @@ class NativeIO:
 
     def prestate(self, manifest, row):
         role, address = row["payer_observer"], row["sender"]
-        balance = self.observe(manifest, role, f"/address/{address}/balance?onFinalBlock=true")
-        nonce = self.observe(manifest, role, f"/address/{address}/nonce?onFinalBlock=true")
-        require(balance.get("blockInfo") == nonce.get("blockInfo") and
-                type(balance.get("balance")) is str and DEC.fullmatch(balance["balance"]) and
-                type(nonce.get("nonce")) is int and nonce["nonce"] >= 0,
+        observed = self.observe(manifest, role, f"/address/{address}?onFinalBlock=true")
+        account, block_info = observed.get("account"), observed.get("blockInfo")
+        require(type(account) is dict and type(block_info) is dict and
+                account.get("address") == address and
+                type(account.get("balance")) is str and DEC.fullmatch(account["balance"]) and
+                type(account.get("nonce")) is int and account["nonce"] >= 0 and
+                type(block_info.get("nonce")) is int and
+                type(block_info.get("hash")) is str and HASH.fullmatch(block_info["hash"]) and
+                type(block_info.get("rootHash")) is str and HASH.fullmatch(block_info["rootHash"]),
                 "payer source prestate is not one final coordinate")
-        return {"balance": balance["balance"], "nonce": nonce["nonce"],
-                "block_info": balance["blockInfo"], "observer": role}
+        return {"balance": account["balance"], "nonce": account["nonce"],
+                "block_info": block_info, "observer": role}
 
     def breg(self, manifest, plan, tx_hash, capture, folder):
         path = self.assembly / "package" / plan["breg_procedure"]
@@ -513,6 +532,15 @@ def capture_step(io, manifest, row, tx, tx_hash, prestate, folder):
     require(result.get("hash") == tx_hash and result.get("status") == "success" and
             all(str(result.get(k)) == str(v) for k, v in tx.items() if k != "signature"),
             "native result or original differs")
+    initial = tx["gasLimit"] * tx["gasPrice"]
+    paid = result.get("fee")
+    require(type(paid) is str and DEC.fullmatch(paid) and 0 <= int(paid) <= initial and
+            ("initiallyPaidFee" not in result or
+             result["initiallyPaidFee"] == str(initial)),
+            "native fee or initially paid fee differs")
+    settlement = {"initially_paid_fee": initial, "fee": int(paid),
+                  "refund": initial - int(paid), "source": "signed gas limit × price minus returned fee"}
+    put_new(folder / "SETTLEMENT.json", settlement)
     block_hash, block_nonce = result.get("blockHash"), result.get("blockNonce")
     require(type(block_hash) is str and HASH.fullmatch(block_hash) and
             type(block_nonce) is int and block_nonce >= 0, "committed block coordinates absent")
@@ -565,6 +593,7 @@ def capture_step(io, manifest, row, tx, tx_hash, prestate, folder):
                                             reads["account-proof"]["data"]["proof"]),
                     "payer account proof is not bound to final root")
     return {"tx": tx, "tx_hash": tx_hash, "send": sent, "receipt": receipt,
+            "settlement": settlement,
             "prestate": prestate,
             "header": witnessed, "root_hash": witnessed["stateRootHash"],
             "finality": {"observer": observer, "highest_final_nonce": final_nonce,
@@ -628,11 +657,17 @@ def native_record_key(io, manifest, role, key, captured, folder, label,
     main_leaf = bytes.fromhex(p["mainProof"][-1])
     data_leaf = bytes.fromhex(p["dataTrieProof"][-1])
     require(len(main_leaf) > 1 and main_leaf[-1] == 1 and
-            len(data_leaf) > 1 and data_leaf[-1] == 1 and
-            parser.one(parser.proto(parser.one(parser.proto(main_leaf[:-1]), 2, 2)),
-                       4, 2) == bytes.fromhex(proof["dataTrieRootHash"]) and
-            parser.one(parser.proto(data_leaf[:-1]), 2, 2) == bytes.fromhex(before["value"]),
-            "native proof leaf value or account data root differs")
+            len(data_leaf) > 1 and data_leaf[-1] == 1,
+            "native proof leaf absent")
+    require(parser.one(parser.proto(parser.one(parser.proto(main_leaf[:-1]), 2, 2)),
+                       4, 2) == bytes.fromhex(proof["dataTrieRootHash"]),
+            "native account data root differs")
+    owner = (bytes([255]) * 32 if address == SYSTEM_ACCOUNT else
+             bytes([0] * 9 + [1] + [0] * 19 + [2, 255, 255]))
+    require(parser.logical_leaf_matches(
+                parser.one(parser.proto(data_leaf[:-1]), 2, 2),
+                bytes.fromhex(key), owner, bytes.fromhex(before["value"])),
+            "native proof leaf value differs")
     return {"value": before["value"], "block_info": info, "block": block,
             "proof": proof, "key": key, "observer": role,
             "proof_verified": True}
@@ -861,7 +896,7 @@ def load_selected(assembly, expected_sha):
     inventory_name = "p7/op01-procedure-inventory.json"
     inventory_raw = (assembly / "package" / inventory_name).read_bytes()
     require(sha(inventory_raw) ==
-            "eff0469b0e7cfcd69f2612801de59c81e5653c2b79e6af7d9910126ce0ca9b39" and
+            "f7907a9936429a86923d8f89485562fc154598be74d66bedfdae0d0b2f2d0b98" and
             manifest["members"].get(inventory_name, {}).get("sha256") == sha(inventory_raw),
             "OP01 selected procedure inventory differs")
     inventory = json.loads(inventory_raw)
