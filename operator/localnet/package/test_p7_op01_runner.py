@@ -9,8 +9,11 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest import mock
+
+import test_p7_op01_compose
 
 MODULE = Path(__file__).with_name("p7-op01-runner.py")
 spec = importlib.util.spec_from_file_location("p7_op01_runner", MODULE)
@@ -92,7 +95,7 @@ def plan():
             "breg_selection": {"shard": 0, "genesis_shard_hash": "aa" * 32,
                                "genesis_meta_hash": "bb" * 32,
                                "domain_hex": "73796e7468657469632d66697874757265", "poll_attempts": 2,
-                               "poll_interval_seconds": 1}, "steps": rows}
+                               "poll_interval_seconds": 1, "max_wall_seconds": 240}, "steps": rows}
 
 
 def provisioned(out):
@@ -107,6 +110,13 @@ class FixtureIO:
         self.signed = []
         self.posted = []
         self.current = None
+
+    def time_limits(self, manifest, plan):
+        # Far from both ends: the time budget never binds unless a test sets it.
+        self.time_limit_calls = getattr(self, "time_limit_calls", 0) + 1
+        now = time.time()
+        return {"launch_unix": now - 60, "lifetime_seconds": 600, "node_end_unix": now + 10 ** 6,
+                "proof_end_unix": now + 10 ** 6}
 
     def sign(self, index, tx):
         self.signed.append((index, tx))
@@ -1167,6 +1177,227 @@ class JournalAndRehearsalRefusalTests(unittest.TestCase):
                 runner.rehearse_receipt_window(Known(), row, Path(temp))
             self.assertEqual(list(Path(temp).iterdir()), [])
 
+
+class TimeBudgetTest(unittest.TestCase):
+    """Independent review F of C-OP01 R9: 01A is signed only if every step fits before the earlier of the node
+    process lifetime and the proof-frame expiry, under the runner's own bounds; the enforcement wait is capped at the
+    last moment that still holds; once signing has started the attempt never refuses on time."""
+
+    class Limited(FixtureIO):
+        def __init__(self, node_left, proof_left, enforced=True):
+            super().__init__()
+            self.node_left, self.proof_left, self.enforced = node_left, proof_left, enforced
+            self.time_limit_calls = 0
+
+        def time_limits(self, manifest, plan):
+            self.time_limit_calls += 1
+            now = time.time()
+            return {"launch_unix": now - 60, "lifetime_seconds": 600, "node_end_unix": now + self.node_left,
+                    "proof_end_unix": now + self.proof_left}
+
+        def enforced_chain(self, role, path):
+            if self.enforced:
+                return super().enforced_chain(role, path)
+            if path == "/network/status":
+                return {"status": {"erd_highest_final_nonce": 40}}
+            nonce = int(path.split("/block/by-nonce/", 1)[1].split("?", 1)[0])
+            return {"block": {"nonce": nonce, "shard": 0, "epoch": 0, "round": nonce}}
+
+        def genesis_preflight(self, manifest, selected):
+            return {"verified": True}
+
+    def needed(self):
+        return sum(runner.step_bound_seconds(plan(), row) for row in plan()["steps"])
+
+    def refused(self, io, message, entry=runner.execute):
+        with tempfile.TemporaryDirectory() as temp:
+            out = provisioned(Path(temp) / "op01")
+            with self.assertRaisesRegex(ValueError, message):
+                entry(plan(), {}, io, out)
+            self.assertFalse(io.signed)
+            self.assertFalse(io.posted)
+            self.assertEqual(list((Path(temp) / "p7-op01-attempts").iterdir()), [])
+            return {p.name: json.loads(p.read_text()) for p in out.glob("*.json")}
+
+    def test_refuses_before_the_first_signature_when_the_time_left_is_short(self):
+        need = self.needed()
+        for label, node_left, proof_left, binding in (
+                ("node lifetime binds", need - 30, need + 10 ** 6, "node process lifetime"),
+                ("proof expiry binds", need + 10 ** 6, need - 30, "proof frame validity")):
+            with self.subTest(case=label):
+                io = self.Limited(node_left, proof_left)
+                records = self.refused(io, "OP01 time budget insufficient before the first signature; nothing signed")
+                budget = records["TIME-BUDGET.json"]
+                self.assertFalse(budget["sufficient"])
+                self.assertEqual(budget["binding_limit"], binding)
+                self.assertEqual(budget["needed_seconds"], need)
+                self.assertLess(budget["left_seconds"], need)
+                self.assertEqual(records["ABORT.json"]["status"], "STOP; NO RETRY")
+
+    def test_proceeds_when_the_time_left_is_sufficient(self):
+        need = self.needed()
+        io = self.Limited(need + 60, need + 120)
+        with tempfile.TemporaryDirectory() as temp:
+            out = provisioned(Path(temp) / "op01")
+            runner.execute(plan(), {}, io, out)
+            budget = json.loads((out / "TIME-BUDGET.json").read_text())
+            self.assertTrue(budget["sufficient"])
+            self.assertEqual(budget["binding_limit"], "node process lifetime")
+            self.assertEqual(len(io.signed), 4)
+
+    def test_never_refuses_on_time_after_signing_has_started(self):
+        need = self.needed()
+        io = self.Limited(need + 60, need + 60)
+        real = time.time
+        jumped = []
+
+        def later():
+            # After the first signature the clock runs past both ends; the attempt still completes.
+            return real() + (10 ** 6 if io.signed else 0)
+
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(runner.time, "time", side_effect=later):
+            out = provisioned(Path(temp) / "op01")
+            runner.execute(plan(), {}, io, out)
+            self.assertEqual(len(io.signed), 4)
+            self.assertEqual(io.time_limit_calls, 1)
+            self.assertEqual(json.loads((out / "RESULT.json").read_text())["steps"], ["01A", "01B", "01C", "01D"])
+
+    def test_enforcement_wait_is_capped_at_the_last_moment_every_step_still_fits(self):
+        need = self.needed()
+        # Not enforced, and only a few seconds of slack beyond the time every step needs: the wait stops there,
+        # long before the sealed bound (30 s in the fixture is not reached either).
+        class Polling(self.Limited):
+            def enforcement_requirement(self, manifest):
+                return dict(super().enforcement_requirement(manifest), poll_seconds=2)
+        io = Polling(need + 4, need + 10 ** 6, enforced=False)
+        clock = [0.0]
+        with mock.patch.object(runner.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+                mock.patch.object(runner.time, "monotonic", side_effect=lambda: clock[0]):
+            records = self.refused(io, "DRWA enforcement not observed before the OP01 time budget runs out")
+        self.assertEqual(records["ENFORCEMENT.json"]["deadline"], "time budget")
+        self.assertLessEqual(clock[0], 4)
+
+    def test_rehearsal_records_the_budget_and_never_signs(self):
+        need = self.needed()
+        io = self.Limited(need - 30, need + 10 ** 6)
+        with tempfile.TemporaryDirectory() as temp:
+            out = provisioned(Path(temp) / "op01")
+            runner.preflight_before_sign(dict(plan(), binding_schema="op01-native-keys-v1"), {}, io, out)
+            budget = json.loads((out / "TIME-BUDGET.json").read_text())
+            self.assertFalse(budget["sufficient"])
+            self.assertEqual(json.loads((out / "RESULT.json").read_text())["status"],
+                             "PRE-SIGNATURE-READY; NO SIGNING OR SUBMISSION")
+            self.assertFalse(io.signed)
+            self.assertFalse(io.posted)
+            # The rehearsal's enforcement wait runs to the earlier end, not the budget's last moment.
+            self.assertEqual(json.loads((out / "ENFORCEMENT.json").read_text())["deadline"], "sealed bound")
+
+    def test_step_bounds_are_the_runners_own_for_the_selected_plan(self):
+        node, c04, proofs = test_p7_op01_compose.fixture()
+        selected = test_p7_op01_compose.composer.compose(node, c04, proofs, test_p7_op01_compose.g6,
+                                                         test_p7_op01_compose.selection, "ab" * 32, "cd" * 32,
+                                                         "ef" * 32)
+        runner.validate_plan(selected)
+        for row in selected["steps"]:
+            with self.subTest(step=row["id"]):
+                # capture_step: poll_attempts x 5 s + (poll_attempts - 1) x interval; plus every 5 s read, the
+                # three 10 s signing subprocesses, the 30 s decoder and, for 01D, B_reg and the postflight.
+                window = row["poll_attempts"] * 5 + (row["poll_attempts"] - 1) * row["poll_interval_seconds"]
+                reads = 5 + len(row["readbacks"]) + 7 * (1 + len(row["related_record_keys"]))
+                expected = reads * 5 + 30 + window + 30
+                if row["id"] == "01D":
+                    expected += 3 * 5 + 4 * 7 * 5 + selected["breg_selection"]["max_wall_seconds"] + 5
+                self.assertEqual(runner.step_bound_seconds(selected, row), expected)
+                self.assertEqual(window, 719)
+        # Under the selected bounds one step alone outlasts the 600 s node lifetime.
+        self.assertGreater(min(runner.step_bound_seconds(selected, row) for row in selected["steps"]), 600)
+
+    @staticmethod
+    def frames(not_before, not_afters):
+        """Plan arguments carrying entry-312-shaped proof frames with the given not-after values (ms)."""
+        frame = test_p7_op01_compose.composer.records.frame
+        ends = iter(not_afters)
+
+        def envelope():
+            message = frame(b"DRWA/TEST/candidate1", b"domain", not_before.to_bytes(8, "big"),
+                            next(ends).to_bytes(8, "big"))
+            return frame(message, frame(b"\0" * 8), frame(b"\1" * 64))
+
+        certificate = frame(b"id", b"hash", b"version", not_before.to_bytes(8, "big"), next(ends).to_bytes(8, "big"),
+                            frame(b"\0" * 8), frame(b"\1" * 64))
+        rows = {"01A": ["aa", "bb", envelope().hex(), envelope().hex()],
+                "01B": ["aa", "bb", {}, "cc", "dd", certificate.hex()],
+                "01C": ["aa", frame(envelope(), envelope(), envelope()).hex()],
+                "01D": [{}, "ee", frame(envelope(), envelope(), envelope()).hex()]}
+        return {"steps": [{"id": ident, "arguments": rows[ident]} for ident in ("01A", "01B", "01C", "01D")]}
+
+    def test_proof_end_is_the_earliest_not_after_of_every_sealed_frame(self):
+        genesis_ms = 1797595200 * 1000
+        normal = [genesis_ms + 596000] * 9
+        self.assertEqual(runner.proof_validity_end_unix(self.frames(genesis_ms, normal)), 1797595200 + 596)
+        for index in range(9):
+            with self.subTest(frame=index):
+                ends = list(normal)
+                ends[index] = genesis_ms + 300000
+                self.assertEqual(runner.proof_validity_end_unix(self.frames(genesis_ms, ends)), 1797595200 + 300)
+        for label, change in (("not a frame", lambda plan: plan["steps"][0]["arguments"].__setitem__(2, "ff")),
+                              ("short certificate", lambda plan: plan["steps"][1]["arguments"].__setitem__(5, "0a0100")),
+                              ("validity reversed", None)):
+            with self.subTest(case=label):
+                plan = self.frames(genesis_ms, normal) if change else self.frames(genesis_ms + 10 ** 6, normal)
+                if change:
+                    change(plan)
+                with self.assertRaises(ValueError):
+                    runner.proof_validity_end_unix(plan)
+
+    def test_native_time_limits_come_from_the_sealed_lifetime_and_the_recorded_launch(self):
+        genesis = 1797595200
+        clock = {"genesis_start": genesis, "operator_window": [genesis - 240, genesis - 15]}
+        plan = self.frames(genesis * 1000, [(genesis + 596) * 1000] * 9)
+        with tempfile.TemporaryDirectory() as temp:
+            assembly = Path(temp)
+            (assembly / "package").mkdir()
+            (assembly / "manifest.json").write_text(json.dumps({"clock": clock}))
+            manifest = {"clock": clock}
+            manifest_sha = hashlib.sha256((assembly / "manifest.json").read_bytes()).hexdigest()
+            overrides = assembly / "package/local-overrides.sh"
+            completion = assembly / "owner203-completion.json"
+            io = mock.Mock(assembly=assembly)
+
+            def record(**change):
+                value = {"status": "WINDOW-VALIDATED-NOT-EXECUTION-AUTHORIZED", "manifest_sha256": manifest_sha,
+                         "clock": clock, "checked_unix": genesis - 60.25}
+                value.update(change)
+                completion.write_text(json.dumps(value))
+
+            overrides.write_text("export LOCALNET_MAX_SECONDS=600\n")
+            record()
+            with mock.patch.dict(runner.os.environ, {"OP01_LAUNCH_UNIX": str(genesis - 15)}):
+                # An operator environment value plays no part: only the recorded completion counts.
+                limits = runner.NativeIO.time_limits(io, manifest, plan)
+            self.assertEqual(limits, {"launch_unix": genesis - 60.25, "lifetime_seconds": 600,
+                                      "node_end_unix": genesis + 539.75, "proof_end_unix": genesis + 596})
+            unavailable = "recorded launch completion unavailable for this package"
+            for label, overrides_text, change, message in (
+                    ("completion before the window", None, {"checked_unix": genesis - 241}, unavailable),
+                    ("completion after the window", None, {"checked_unix": genesis - 14}, unavailable),
+                    ("completion of another manifest", None, {"manifest_sha256": "0" * 64}, unavailable),
+                    ("completion of another clock", None, {"clock": dict(clock, genesis_start=genesis + 1)}, unavailable),
+                    ("completion not validated", None, {"status": "STATIC"}, unavailable),
+                    ("completion time missing", None, {"checked_unix": None}, unavailable),
+                    ("lifetime above the Node cap", "export LOCALNET_MAX_SECONDS=601\n", {},
+                     "sealed node lifetime unavailable"),
+                    ("two lifetimes", "export LOCALNET_MAX_SECONDS=600\nexport LOCALNET_MAX_SECONDS=300\n", {},
+                     "sealed node lifetime unavailable")):
+                with self.subTest(case=label):
+                    overrides.write_text(overrides_text or "export LOCALNET_MAX_SECONDS=600\n")
+                    record(**change)
+                    with self.assertRaisesRegex(ValueError, message):
+                        runner.NativeIO.time_limits(io, manifest, plan)
+            overrides.write_text("export LOCALNET_MAX_SECONDS=600\n")
+            completion.unlink()
+            with self.assertRaisesRegex(ValueError, unavailable):
+                runner.NativeIO.time_limits(io, manifest, plan)
 
 if __name__ == "__main__":
     unittest.main()

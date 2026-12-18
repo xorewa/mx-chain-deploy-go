@@ -4,6 +4,8 @@ set -euo pipefail
 umask 077
 [[ $# == 6 || $# == 7 ]] || { echo 'usage: prepare.sh NEW_ASSEMBLY NODE_REPO PROXY_REPO PROXY_COMMIT MATERIAL_REPO MATERIAL_COMMIT [--d16-qualification]' >&2; exit 2; }
 mode=${7:-ordinary}
+# Defined before the input guards: the OP01 four-step guard reads the reviewed A1 selection beside this script.
+here=$(cd "$(dirname "$0")" && pwd)
 [[ $# == 6 || "$mode" == --d16-qualification ]]
 selected_input=${DRWA_SELECTED_PROFILE_INPUT:-}
 selected_pin=${DRWA_SELECTED_PROFILE_SHA256:-}
@@ -37,8 +39,10 @@ p7_op01_tuple_pin=${DRWA_P7_OP01_NODE_TUPLE_SHA256:-}
 p7_op01_proofs=${DRWA_P7_OP01_PROOFS_INPUT:-}
 p7_op01_proofs_pin=${DRWA_P7_OP01_PROOFS_SHA256:-}
 p7_op01_expected_node=${DRWA_P7_OP01_EXPECTED_NODE_COMMIT:-}
-# The reviewed A1 input and sealed package remain on their Round 49 source.
-a1_recorded_node=8fc4787aa65859ea1ecdd56529a3898854da8f7d
+p7_op01_genesis_start=${DRWA_P7_OP01_GENESIS_START:-}
+# The reviewed A1 input and the OP01 R9 package are on the signed Round 55 Node (drwa/sp2/sp2-81c); any other
+# Node is refused. The Round 49 selection stays in history (R8 evidence).
+a1_recorded_node=095c1e2cf16ea12fc1e31e754fa35ed22ec96d04
 p7_go_bin=${DRWA_P7_GO_BIN:-}
 op01_selected_g6_sha=b94947e31e64bc753360eac3ba7cd63fe991a229f7b232331bed5df6606ca908
 op01_selected_profile_sha=cb7056bf4d5a61248cd548176f478c659ff31dec825d1a2a076c38c1bfc9b69c
@@ -67,7 +71,7 @@ if [[ "$p7_op01_four_step" == 1 ]]; then
   echo 'OP01 requires the selected signed F5 builder' >&2; exit 2; }
  [[ "$p7_op01_expected_node" == "$a1_recorded_node" &&
     "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["node_commit"])' "$here/A1_GENESIS_CREDITS.json")" == "$a1_recorded_node" ]] || {
-  echo 'OP01 requires its recorded Round 49 A1 node source' >&2; exit 2; }
+  echo 'OP01 requires its recorded Round 55 A1 node source' >&2; exit 2; }
  [[ -f "$p7_go_bin" && ! -L "$p7_go_bin" &&
     "$(sha256sum "$p7_go_bin" | cut -d' ' -f1)" == 95499375c24b610cdc9e3684cec920174ec4c4f3f66d35b4332107f0f7d3d27d ]] || {
   echo 'OP01 requires the selected Go toolchain binary' >&2; exit 2; }
@@ -101,13 +105,16 @@ if [[ "$p7_op01_four_step" == 1 ]]; then
  [[ -z "$p7_op01_four_step_pin" ||
     ( -n "$p7_op01_c04_pin" && -n "$p7_op01_proofs_pin" ) ]] || {
   echo 'OP01 exact plan requires C04 and proof packets' >&2; exit 2; }
+ # The OP01 genesis is the selected window's, never the build time's (bound after native config generation).
+ [[ "$p7_op01_genesis_start" =~ ^[1-9][0-9]{9}$ ]] || {
+  echo 'OP01 requires an explicit selected genesis clock' >&2; exit 2; }
 elif [[ -n "$p7_op01_four_step_input" || -n "$p7_op01_four_step_pin" || -n "$p7_f5_builder_repo" ||
         -n "$p7_f5_material" || -n "$p7_f5_selection" ||
         -n "$p7_op01_genesis" || -n "$p7_op01_genesis_pin" || -n "$p7_op01_base" ||
         -n "$p7_op01_base_pin" || -n "$p7_op01_c04" || -n "$p7_op01_c04_pin" ||
         -n "$p7_op01_tuple" || -n "$p7_op01_tuple_pin" ||
         -n "$p7_op01_proofs" || -n "$p7_op01_proofs_pin" ||
-        -n "$p7_op01_expected_node" ]]; then
+        -n "$p7_op01_expected_node" || -n "$p7_op01_genesis_start" ]]; then
  echo 'OP01 inputs require four-step selector' >&2; exit 2
 fi
 case "$p7_runner" in 0|1) ;; *) echo 'invalid P7 runner selector' >&2; exit 2;; esac
@@ -183,7 +190,6 @@ case "${DRWA_UQ08_PREPARATION:-0}" in
      echo 'UQ-08 preactivation requires only the lifecycle runtime' >&2; exit 2; } ;;
  *) echo 'invalid UQ-08 preparation selector' >&2; exit 2 ;;
 esac
-here=$(cd "$(dirname "$0")" && pwd)
 if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
  [[ "${DRWA_ORDINARY_TRANSACTIONS:-0}" == 1 && -z "${DRWA_SP2_13_PROCEDURES:-}" ]]
  python3 -I -B "$here/lifecycle/sp218_observations.py" select-segment -- "$DRWA_SP218_SEGMENT"
@@ -199,7 +205,7 @@ deploy_commit=$(git -C "$deploy" rev-parse HEAD)
 if [[ "$p7_op01_four_step" == 1 ]]; then
  [[ "$node_commit" == "$p7_op01_expected_node" &&
     "$(git -C "$node_repo" show -s --format=%G? "$node_commit")" == G ]] || {
-  echo 'OP01 exact signed Round48 node pin differs' >&2; exit 2; }
+  echo 'OP01 exact signed Round 55 node pin differs' >&2; exit 2; }
 fi
 source "$here/env.sh"
 destination=$(realpath -m "$1")
@@ -267,6 +273,10 @@ if [[ "$p7_runner" == 1 ]]; then
  if [[ "$p7_op01_four_step" == 1 ]]; then
   cp "$here/p7-op01-compose.py" "$pkg/p7/op01-compose.py"
   cp "$here/p7-op01-exact-tuple.py" "$pkg/p7/op01-exact-tuple.py"
+  cp "$here/role_binding.py" "$pkg/p7/role_binding.py"
+  # The run's read-only route rehearsal and its reviewed route contract (the R8 run executed both from the package).
+  cp "$here/p7-op01-route-probe.py" "$pkg/p7/op01-route-probe.py"
+  cp "$here/ROUND49_OP01_HTTP.json" "$pkg/p7/round49-http-contract.json"
   cp "$here/OP01_PRESEAL_TEMPLATE.json" "$pkg/p7/op01-preseal-template.json"
   cp "$here/OP01_PROCEDURE_INVENTORY.json" "$pkg/p7/op01-procedure-inventory.json"
   cp "$here/p7-op01-select-f5.py" "$pkg/p7/op01-select-f5.py"
@@ -339,6 +349,9 @@ if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
  [[ -n "${DRWA_SP218_GENESIS_START:-}" ]] || {
   echo 'SP2-18 needs an explicit reviewed genesis clock' >&2; exit 2; }
  python3 -I -B "$here/sp218_clock.py" "$pkg/node/config/nodesSetup.json" "$DRWA_SP218_GENESIS_START"
+fi
+if [[ "$p7_op01_four_step" == 1 ]]; then
+ python3 -I -B "$here/sp218_clock.py" "$pkg/node/config/nodesSetup.json" "$p7_op01_genesis_start"
 fi
 # Keep the actual generator before the final sealed filegen replaces it.
 # Both binaries were built from the verified deploy archive and locked graph;
@@ -472,6 +485,13 @@ if [[ "$p7_op01_four_step" == 1 ]]; then
    [[ "$(sha256sum "$pkg/p7/op01-four-step.json" | cut -d' ' -f1)" == "$p7_op01_four_step_pin" ]] || {
     echo 'OP01 supplied plan differs from exact native genesis' >&2; exit 2; }
   fi
+ else
+  # Pre-proof pass: the proof frames are signed over this exact genesis, so nothing is sealed before they exist.
+  # The plan, seal, receipts and launch-load check follow on this same assembly (p7-op01-complete.sh).
+  # Every member as this pass leaves it; the completion refuses a package that differs (pinned by the operator).
+  inventory=$(PYTHONDONTWRITEBYTECODE=1 python3 "$here/p7-op01-pre-proof-inventory.py" write "$a")
+  echo "OP01 pre-proof assembly; nothing sealed. Exact tuple: $(sha256sum "$pkg/p7/op01-node-tuple.json" | cut -d' ' -f1) pre-proof inventory: $inventory"
+  exit 0
  fi
 fi
 PYTHONDONTWRITEBYTECODE=1 python3 "$here/seal-package.py" "$a" "$a/pinned/node-source" "$mode"
@@ -479,6 +499,11 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$here/seal-package.py" "$a" "$a/pinned/node-s
 # receipt through its one owning producer (shared with every reseal); it also
 # runs the slot-free static seal check. Failure aborts this assembly.
 bash "$here/public-receipts.sh" "$a"
+# An OP01 four-step package with its composed plan must be accepted by the launch-time load itself; a package the
+# launch would refuse fails here instead of in the window.
+if [[ "$p7_op01_four_step" == 1 && -f "$pkg/p7/op01-four-step.json" ]]; then
+ PYTHONDONTWRITEBYTECODE=1 python3 "$here/p7-op01-load-check.py" "$a"
+fi
 # Owner203: static seal only. Completion re-verifies this exact seal and
 # applies the original inclusive wall-clock guard before operator preflight.
 PYTHONDONTWRITEBYTECODE=1 python3 "$here/staged-window.py" seal-only "$a"

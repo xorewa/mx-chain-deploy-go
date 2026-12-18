@@ -4,6 +4,7 @@ import hashlib,importlib.util,json,shutil,sys,os,tomllib,re
 from native_vm_artifacts import release_identity
 from node_build_selection import QUALIFICATION, NATIVE_RECEIPT_CONTRACT, bound_selection, executable_selection
 from package_layout import package_tmux_socket,NATIVE_TMUX_SESSIONS
+import role_binding
 assembly=Path(sys.argv[1]).resolve(strict=True); pkg=assembly/'package'; cfg=pkg/'node/config'
 if any(p.is_symlink() or not (p.is_dir() or p.is_file()) for p in pkg.rglob('*')):
  raise ValueError('package contains a nonregular member')
@@ -110,7 +111,7 @@ def digest(p): return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def member(p): return {'Path':str(p),'SHA256':digest(p),'Bytes':p.stat().st_size}
 def jd(v):return json.dumps(v,ensure_ascii=True)
 profile=json.loads((cfg/'profile.json').read_text())
-OP01_FOUR_STEP_ONLY=('op01-compose.py','op01-exact-tuple.py','op01-preseal-template.json','op01-procedure-inventory.json',
+OP01_FOUR_STEP_ONLY=('op01-compose.py','op01-exact-tuple.py','op01-route-probe.py','op01-preseal-template.json','op01-procedure-inventory.json',
  'op01-select-f5.py','op01-f5-signer.go','op01-f5-main.go','op01-f5-seal-verify','op01-f5-signer','op01-base-profile.json',
  'op01-genesis-appointment.bin','op01-f5-public-manifest.json','op01-f5-r1-selection.json','op01-genesis-hashes.json',
  'op01-node-tuple.json','op01-c04.json','op01-proof-inputs.json','op01-four-step.json')
@@ -129,6 +130,12 @@ if any((pkg/'p7'/name).exists() for name in OP01_FOUR_STEP_ONLY):
      not (pkg/'p7/op01-select-f5.py').is_file() or
      not (pkg/'p7/op01-compose.py').is_file() or
      not (pkg/'p7/op01-exact-tuple.py').is_file() or
+     not (pkg/'p7/role_binding.py').is_file() or
+     not (pkg/'p7/op01-route-probe.py').is_file() or
+     (pkg/'p7/op01-route-probe.py').read_bytes()!=Path(__file__).with_name('p7-op01-route-probe.py').read_bytes() or
+     not (pkg/'p7/round49-http-contract.json').is_file() or
+     (pkg/'p7/round49-http-contract.json').read_bytes()!=Path(__file__).with_name('ROUND49_OP01_HTTP.json').read_bytes() or
+     (pkg/'p7/role_binding.py').read_bytes()!=Path(__file__).with_name('role_binding.py').read_bytes() or
      not (pkg/'p7/op01-preseal-template.json').is_file() or
      digest(pkg/'p7/op01-preseal-template.json')!=expected_template or
      not (pkg/'p7/op01-procedure-inventory.json').is_file() or
@@ -158,15 +165,22 @@ if any((pkg/'p7'/name).exists() for name in OP01_FOUR_STEP_ONLY):
    raise ValueError('OP01 selected tuple/proof/C04 members differ')
   if selected.get('preseal_template_sha256')!=expected_template:
    raise ValueError('OP01 selected immutable input template differs')
+ if (pkg/'p7/op01-node-tuple.json').is_file():
+  # The tuple binds the configuration as this seal leaves it; refuse before anything is bound, never at launch.
+  node_tuple=json.loads((pkg/'p7/op01-node-tuple.json').read_bytes())
+  if node_tuple.get('config_sha256')!=role_binding.tuple_config_digests(cfg):
+   raise ValueError('OP01 tuple config digests differ from the sealed configuration')
+  if (node_tuple.get('node_commit')!=release['native_source']['node']['commit'] or
+      node_tuple.get('source_tuple')!=release['native_source'] or
+      node_tuple.get('binary_members')!=release.get('binary_members')):
+   raise ValueError('OP01 tuple differs from the sealed release')
 limits=profile['initial_programme_limits']
-identity={'Path':str(cfg/'deployment-identity.bin'),'SHA256':digest(cfg/'deployment-identity.bin'),'MaxBytes':2097152,'MaxChainIDBytes':13,'MaxHeaderBytes':1048576}
-db={'MaxBatchSize':1,'BatchDelaySeconds':1,'MaxOpenFiles':1}
-program={'Path':str(cfg/'initial-programme.bin'),'SHA256':digest(cfg/'initial-programme.bin')}
-def toml_fields(d): return ''.join(f'{k} = {jd(v)}\n' for k,v in d.items())
+program,identity,db=role_binding.selection(cfg)
+toml_fields=role_binding.toml_fields
 for role in ('validator','observer'):
- p=cfg/f'config_{role}.toml'
- if 'DRWADeploymentIdentity' in p.read_text(): raise ValueError('configuration already sealed')
- with p.open('a') as out: out.write('\n[[GeneralSettings.DRWAInitialProgrammeInputs]]\n'+toml_fields(program)+'\n[GeneralSettings.DRWADeploymentIdentity]\n'+toml_fields(identity)+'\n[GeneralSettings.DRWADeploymentIdentity.DB]\n'+toml_fields(db))
+ if role_binding.SEALED in (cfg/f'config_{role}.toml').read_text(): raise ValueError('configuration already sealed')
+for role in ('validator','observer'):
+ with (cfg/f'config_{role}.toml').open('ab') as out: out.write(role_binding.binding(cfg).encode())
 record=cfg/'drwa-startup-record.json'
 data={'Mode':'original','ChainID':'local-testnet','GenesisEpoch':0,'MinimumMaxEverTokens':64,'MinimumRegistryProofBytes':1048576,'OriginalReleaseWaitMilliseconds':11000,'OriginalReleaseMaxBytes':895}
 content=toml_fields(data)

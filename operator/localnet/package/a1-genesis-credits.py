@@ -8,10 +8,10 @@ import sys
 import tomllib
 
 HERE = Path(__file__).resolve().parent
-SELECTION_SHA = "cb521c4c9f5b91fb93030f3072d8e470c8763f9ddaa4bf857742cf4d5d8a0aef"
+SELECTION_SHA = "c358cd067f999b755788c67d5d014f42df19bdef3da74b726bd963f0016bf599"
 F5_SHA = "9524eda9abf03fd67d5013d223d8332140a8bfd4c483e95dcf76428de3acb5d1"
-NODE = "8fc4787aa65859ea1ecdd56529a3898854da8f7d"
-TREE = "e29e2f09115cf3ca80269e342a5427d9ff3ee334"
+NODE = "095c1e2cf16ea12fc1e31e754fa35ed22ec96d04"
+TREE = "a7370acf6685df1f11c7b904c46b1c919e0ec4bb"
 
 
 def sha(raw):

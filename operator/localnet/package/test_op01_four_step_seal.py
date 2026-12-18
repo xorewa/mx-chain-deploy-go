@@ -23,6 +23,8 @@ import test_p7_op01_compose
 import test_p7_package_gate
 import test_reseal_receipts
 
+import role_binding
+
 DATA = HERE / "testdata/op01-r1"
 PROFILE_SHA = "cb7056bf4d5a61248cd548176f478c659ff31dec825d1a2a076c38c1bfc9b69c"
 # seal-package.py's OP01_FOUR_STEP_ONLY, written out independently: any one of them selects the OP01 checks.
@@ -30,7 +32,8 @@ FOUR_STEP_ONLY = ("op01-compose.py", "op01-exact-tuple.py", "op01-preseal-templa
                   "op01-procedure-inventory.json", "op01-select-f5.py", "op01-f5-signer.go", "op01-f5-main.go",
                   "op01-f5-seal-verify", "op01-f5-signer", "op01-base-profile.json", "op01-genesis-appointment.bin",
                   "op01-f5-public-manifest.json", "op01-f5-r1-selection.json", "op01-genesis-hashes.json",
-                  "op01-node-tuple.json", "op01-c04.json", "op01-proof-inputs.json", "op01-four-step.json")
+                  "op01-node-tuple.json", "op01-c04.json", "op01-proof-inputs.json", "op01-four-step.json",
+                  "op01-route-probe.py")
 SELECTION = "OP01 sealed genesis/profile selection differs"
 PLAN_MEMBERS = "OP01 selected tuple/proof/C04 members differ"
 PLAN_TEMPLATE = "OP01 selected immutable input template differs"
@@ -60,7 +63,9 @@ class FourStepFixture:
                              ("op01-preseal-template.json", "OP01_PRESEAL_TEMPLATE.json"),
                              ("op01-procedure-inventory.json", "OP01_PROCEDURE_INVENTORY.json"),
                              ("op01-select-f5.py", "p7-op01-select-f5.py"), ("op01-f5-signer.go", "p7-op01-f5-signer.go"),
-                             ("a1-genesis-credits.json", "A1_GENESIS_CREDITS.json")):
+                             ("a1-genesis-credits.json", "A1_GENESIS_CREDITS.json"), ("role_binding.py", "role_binding.py"),
+                             ("op01-route-probe.py", "p7-op01-route-probe.py"),
+                             ("round49-http-contract.json", "ROUND49_OP01_HTTP.json")):
             shutil.copyfile(HERE / source, p7 / name)
         # The F5 builder source and the two binaries built from it come from the signed F5 builder and the
         # selected Go toolchain; the seal checks their presence only.
@@ -77,6 +82,11 @@ class FourStepFixture:
             shutil.copyfile(HERE / name, procedures / name)
         (p7 / "op01-genesis-hashes.json").write_text(json.dumps({"chain_id": "local-testnet"}) + "\n")
         node, c04, proofs = test_p7_op01_compose.fixture()
+        # The tuple binds the sealed release and the configuration as the seal leaves it (role_binding).
+        release = json.loads((self.cfg / "release.json").read_bytes())
+        node.update(node_commit=release["native_source"]["node"]["commit"], source_tuple=release["native_source"],
+                    binary_members=release["binary_members"],
+                    config_sha256=role_binding.tuple_config_digests(self.cfg))
         for name, value in (("op01-node-tuple.json", node), ("op01-c04.json", c04), ("op01-proof-inputs.json", proofs)):
             (p7 / name).write_text(json.dumps(value, sort_keys=True, indent=2) + "\n")
         composed = subprocess.run([sys.executable, "-B", str(HERE / "p7-op01-compose.py"), "compose",
@@ -372,6 +382,15 @@ class FourStepLaunchLoadTests(FourStepFixture, unittest.TestCase):
             self.edit_json(p7("op01-four-step.json"), lambda plan: plan.__setitem__("x70_c04_sha256", digest))
             return self.remanifest()
 
+        def node_moved():
+            # F-1: the static review compares the manifest's node only with the unsealed sources.json; a manifest
+            # whose node moved together with sources.json reaches the plan's node check.
+            path = self.root / "sources.json"
+            sources = json.loads(path.read_bytes())
+            sources["node"] = dict(sources["node"], commit="c" * 40)
+            path.write_text(json.dumps(sources))
+            return self.remanifest(node=sources["node"])
+
         def after(change, remanifest=True):
             def run_change():
                 change()
@@ -407,10 +426,84 @@ class FourStepLaunchLoadTests(FourStepFixture, unittest.TestCase):
              plan_field("genesis_appointment_sha256", "0" * 64)),
             ("X70 numerical oracle is not the selected sealed member", plan_field("x70_c04_sha256", "0" * 64)),
             ("X70 four-step numerical packet differs", c04_schema),
+            ("selected node tuple differs", node_moved),
         ]
         for message, change in cases:
             with self.subTest(refusal=message, case=len(seen)):
                 seen.append(message)
+                self.fresh()
+                expected = change()
+                with self.assertRaises(ValueError) as refused:
+                    self.load(expected)
+                self.assertEqual(str(refused.exception), message)
+
+    def test_launch_refuses_every_reachable_load_selected_condition(self):
+        """Entry 316 sweep after F-1: every load_selected condition a guard-removal mutant left alive and that a
+        package can reach. Each case changes one thing and rewrites a self-consistent manifest, as seal-package.py
+        writes it; the refusal is the exact message of that condition."""
+        p7 = lambda name: self.pkg / "p7" / name
+        sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+
+        def appended(name):
+            def change():
+                with p7(name).open("ab") as out:
+                    out.write(b"\n")
+                return self.remanifest()
+            return change
+
+        def absent(name):
+            def change():
+                p7(name).unlink()
+                return self.remanifest()
+            return change
+
+        def tuple_edit(edit):
+            # The plan still binds the exact edited tuple member; only the tuple's content differs from the plan.
+            def change():
+                self.edit_json(p7("op01-node-tuple.json"), edit)
+                digest = sha(p7("op01-node-tuple.json"))
+                self.edit_json(p7("op01-four-step.json"), lambda plan: plan.__setitem__("node_tuple_sha256", digest))
+                return self.remanifest()
+            return change
+
+        def runtime_line(name):
+            def change():
+                extra = self.root / "p7-runtime-extra.txt"
+                extra.write_text("isolated test fixture\n")
+                with (self.root / "p7-runtime.sha256").open("a") as out:
+                    out.write(sha(extra) + "  " + name + "\n")
+                return self.remanifest(p7_runtime_sha256=self.runtime_sha())
+            return change
+
+        def configs(edit):
+            def change_configs(node):
+                node["config_sha256"] = edit(node["config_sha256"])
+            return change_configs
+
+        TOPOLOGY = "OP01 tuple differs from selected native topology/genesis"
+        cases = [
+            ("OP01 F5 public selection or private package boundary differs", appended("op01-f5-public-manifest.json")),
+            ("OP01 F5 public selection or private package boundary differs", appended("op01-f5-r1-selection.json")),
+            ("exact OP01 native key derivation is not sealed", absent("procedures/op01-key-bindings.py")),
+            ("OP01 immutable preseal template or composer absent", absent("op01-preseal-template.json")),
+            (TOPOLOGY, tuple_edit(lambda node: node.__setitem__("node_commit", "ab" * 20))),
+            (TOPOLOGY, tuple_edit(lambda node: node.__setitem__("domain_hex", "00" * 32))),
+            (TOPOLOGY, tuple_edit(lambda node: node.__setitem__("genesis_shard_hash", "00" * 32))),
+            (TOPOLOGY, tuple_edit(lambda node: node.__setitem__("genesis_meta_hash", "00" * 32))),
+            (TOPOLOGY, tuple_edit(lambda node: node.__setitem__("issuer_shard", 2))),
+            (TOPOLOGY, tuple_edit(lambda node: node.__setitem__("roles", list(reversed(node["roles"]))))),
+            (TOPOLOGY, tuple_edit(lambda node: node["source_tuple"].__setitem__("extra", {"commit": "ab" * 20}))),
+            (TOPOLOGY, tuple_edit(configs(lambda digests: sorted(digests)))),
+            (TOPOLOGY, tuple_edit(configs(lambda digests: {k: v for k, v in digests.items() if k != "drwa.toml"}))),
+            (TOPOLOGY, tuple_edit(configs(lambda digests: dict(digests, **{"drwa.toml": "X" * 64})))),
+            ("genesis appointment is not the selected sealed member", absent("op01-genesis-appointment.bin")),
+            ("X70 numerical oracle is not the selected sealed member", absent("op01-c04.json")),
+            ("OP01 exact tuple or proof member differs", absent("op01-proof-inputs.json")),
+            ("pinned P7 SDK runtime member differs", runtime_line("p7-runtime-extra.txt")),
+            ("pinned P7 SDK runtime member differs", runtime_line("runner-source/../p7-runtime-extra.txt")),
+        ]
+        for index, (message, change) in enumerate(cases):
+            with self.subTest(refusal=message, case=index):
                 self.fresh()
                 expected = change()
                 with self.assertRaises(ValueError) as refused:

@@ -16,6 +16,10 @@ if not source.is_file():
 spec = importlib.util.spec_from_file_location("op01_tuple_records", source)
 records = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(records)
+# The seal's own role binding: the tuple binds the configuration as seal-package.py will leave it.
+binding_spec = importlib.util.spec_from_file_location("op01_tuple_role_binding", HERE / "role_binding.py")
+role_binding = importlib.util.module_from_spec(binding_spec)
+binding_spec.loader.exec_module(role_binding)
 HEX32 = re.compile(r"[0-9a-f]{64}\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 G6 = "b94947e31e64bc753360eac3ba7cd63fe991a229f7b232331bed5df6606ca908"
@@ -38,7 +42,7 @@ def tuple_for(assembly, expected_commit):
     release = json.loads((cfg / "release.json").read_bytes())
     actual = release["native_source"]["node"]["commit"]
     need(type(expected_commit) is str and COMMIT.fullmatch(expected_commit) and
-         actual == expected_commit, "pushed selected Round49 node commit differs")
+         actual == expected_commit, "pushed selected node commit differs")
     need(sha(cfg / "initial-programme.bin") == G6 and
          sha(cfg / "drwa-synthetic-inputs.json") == PROFILE,
          "admitted public G6/profile differs from fresh genesis")
@@ -72,10 +76,6 @@ def tuple_for(assembly, expected_commit):
                           "IssuerAdmissionGas": 185000000,
                           "IntentGas": 351000000},
          "selected original lifecycle prices differ from X65 admission")
-    names = ("nodesSetup.json", "genesis.json", "profile.json", "release.json",
-             "drwa-synthetic-inputs.json", "initial-programme.bin",
-             "deployment-identity.bin", "drwa.toml", "config_validator.toml",
-             "config_observer.toml")
     return {"schema": "p7-op01-exact-node-tuple-v1", "scope": "SYNTHETIC-LOOPBACK-ONLY",
             "node_commit": actual, "chain_id": "local-testnet",
             "profile_sha256": PROFILE, "g6_sha256": G6,
@@ -91,7 +91,7 @@ def tuple_for(assembly, expected_commit):
             "factory_costs": chosen_costs,
             "source_tuple": release["native_source"],
             "binary_members": release["binary_members"],
-            "config_sha256": {name: sha(cfg / name) for name in names},
+            "config_sha256": role_binding.tuple_config_digests(cfg),
             "go_toolchain_sha256":
             "95499375c24b610cdc9e3684cec920174ec4c4f3f66d35b4332107f0f7d3d27d"}
 

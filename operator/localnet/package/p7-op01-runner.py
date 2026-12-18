@@ -506,6 +506,25 @@ class NativeIO:
                 "public_block": public,
                 "shard_public_block": shard_public}
 
+    def time_limits(self, manifest, plan):
+        """The two ends of this attempt: the sealed node lifetime from the recorded launch, and the proof expiry."""
+        values = re.findall(r"(?m)^export LOCALNET_MAX_SECONDS=([0-9]+)$",
+                            (self.assembly / "package/local-overrides.sh").read_text())
+        require(len(values) == 1 and 1 <= int(values[0]) <= 600, "sealed node lifetime unavailable; nothing signed")
+        # The launch is the staged-window completion of this exact sealed manifest, recorded inside the window.
+        recorded = self.assembly / "owner203-completion.json"
+        require(recorded.is_file() and not recorded.is_symlink(),
+                "recorded launch completion unavailable for this package; nothing signed")
+        completion = json.loads(recorded.read_bytes())
+        checked, window = completion.get("checked_unix"), manifest["clock"]["operator_window"]
+        require(completion.get("status") == "WINDOW-VALIDATED-NOT-EXECUTION-AUTHORIZED" and
+                completion.get("manifest_sha256") == sha((self.assembly / "manifest.json").read_bytes()) and
+                completion.get("clock") == manifest["clock"] and
+                type(checked) in (int, float) and window[0] <= checked <= window[1],
+                "recorded launch completion unavailable for this package; nothing signed")
+        return {"launch_unix": checked, "lifetime_seconds": int(values[0]),
+                "node_end_unix": checked + int(values[0]), "proof_end_unix": proof_validity_end_unix(plan)}
+
     def decode_record(self, row, capture):
         path = self.assembly / "package" / row["record_decoder"]
         require(path.is_file(), "sealed native record decoder absent")
@@ -576,6 +595,13 @@ def process_status(io, tx_hash, deadline, late_path):
 # keeps the send out of the first post-activation epoch boundary.
 ENFORCEMENT_MIN_ROUNDS = 200
 ENFORCEMENT_POLL_SECONDS = 2
+# Timing basis (independent review F of C-OP01 R9). The node switches round duration per round, not per epoch: at
+# Node 095c1e2 consensus/round/round.go:230-236 (TimeDurationForRound) uses the Supernova duration only for rounds at
+# or after SupernovaEnableRound, and V3 headers (lastExecutionResult, required below) start at that round. With the
+# sealed configuration (SupernovaEnableRound 40; 4000 ms before it, 600 ms from it) the earliest enforcement is
+# 40 x 4 s + 200 x 0.6 s = 280 s after genesis, a lower bound: any missed round restarts the consecutive window.
+# enforcement_requirement's per-epoch sum below is only the wait's upper bound; execute() caps the wait by the time
+# budget (time_budget) so it never runs past the last moment 01A-01D could still finish.
 METACHAIN = 4294967295
 CHAIN_PARAMETERS = re.compile(r"\{\s*EnableEpoch\s*=\s*(\d+)\s*,\s*RoundDuration\s*=\s*(\d+)\s*,"
                               r"\s*RoundsPerEpoch\s*=\s*(\d+)\s*,")
@@ -615,12 +641,17 @@ def enforcement_requirement(assembly, manifest):
             "poll_seconds": ENFORCEMENT_POLL_SECONDS, "observers": observers}
 
 
-def await_enforcement(io, manifest, root):
+def await_enforcement(io, manifest, root, latest_unix=None):
     """Bounded wait for every shard and the metachain to show N consecutive committed
-    V3 blocks of epochs at or after enforcement. Never signs; refuses at the bound."""
+    V3 blocks of epochs at or after enforcement. Never signs; refuses at the bound.
+
+    latest_unix, when given, caps the wait at that wall-clock moment (the OP01 time budget)."""
     selected = io.enforcement_requirement(manifest)
     epoch, rounds = selected["enforcement_epoch"], selected["rounds"]
     deadline = time.monotonic() + selected["bound_seconds"]
+    capped = latest_unix is not None and time.monotonic() + (latest_unix - time.time()) < deadline
+    if capped:
+        deadline = time.monotonic() + (latest_unix - time.time())
 
     def enforced(block, nonce, shard):
         return (type(block) is dict and block.get("nonce") == nonce and block.get("shard") == shard and
@@ -649,18 +680,117 @@ def await_enforcement(io, manifest, root):
             ready = ready and row["enforced"]
             observed.append(row)
         record = {"enforcement_epoch": epoch, "consecutive_rounds": rounds,
-                  "bound_seconds": selected["bound_seconds"], "samples": samples, "observed": observed}
+                  "bound_seconds": selected["bound_seconds"], "samples": samples, "observed": observed,
+                  "deadline": "time budget" if capped else "sealed bound"}
         if ready:
             put_new(Path(root) / "ENFORCEMENT.json", dict(record, status="ENFORCED; CONSECUTIVE ROUNDS COMMITTED"))
             return record
         if time.monotonic() + selected["poll_seconds"] >= deadline:
             put_new(Path(root) / "ENFORCEMENT.json", dict(record, status="NOT ENFORCED WITHIN BOUND; NOTHING SIGNED"))
+            if capped:
+                raise ValueError("DRWA enforcement not observed before the OP01 time budget runs out; nothing signed")
             raise ValueError("DRWA enforcement not observed within the sealed bound; nothing signed")
         time.sleep(selected["poll_seconds"])
 
 
 REHEARSAL_UNKNOWN_HASH = "00" * 32
 REHEARSAL_POLLS = 3
+
+
+# Time budget before the first signature (independent review F of C-OP01 R9). Two clocks end an OP01 attempt:
+# - the node process lifetime: the Node launcher runs every node under /usr/bin/timeout LOCALNET_MAX_SECONDS
+#   (scripts/testnet/include/terminal.sh:54 accepts only 1..600; :174/:179 apply it), sealed in the package's
+#   local-overrides.sh, from that process's own start. Every node starts after the staged-window completion the
+#   launch records (owner203-completion.json checked_unix, written immediately before the operator starts), so that
+#   recorded moment + the lifetime is the conservative end;
+# - the proof frames the sealed plan carries: every signed entry-312 message ends with its not-before and not-after
+#   (u64 milliseconds); the earliest not-after across all frames is the proof end.
+# An attempt cannot be retried once 01A is sent (no rebroadcast), so 01A is signed only if every step fits before
+# the earlier end under the bounds this runner itself applies; no bound is shortened to make it fit.
+HTTP_BOUND_SECONDS = 5  # every observer, gateway and proof-verification read: urllib timeout 5
+SIGN_BOUND_SECONDS = 30  # NativeIO.sign: three subprocesses of 10 s each
+DECODE_BOUND_SECONDS = 30  # NativeIO.decode_record subprocess
+NATIVE_KEY_READS = 7  # native_record_key: final read, status, block, proof, repeat and two proof verifications
+
+
+def frame_fields(raw):
+    """The fields of one length-prefixed frame (0x0a, varint length, value), the entry-312 proof encoding."""
+    fields, index = [], 0
+    while index < len(raw):
+        require(raw[index] == 0x0a, "proof frame field tag differs")
+        index, length, shift = index + 1, 0, 0
+        while True:
+            require(index < len(raw) and shift < 35, "proof frame length differs")
+            byte = raw[index]
+            index, length, shift = index + 1, length | ((byte & 127) << shift), shift + 7
+            if byte < 128:
+                break
+        require(index + length <= len(raw), "proof frame field is truncated")
+        fields.append(raw[index:index + length])
+        index += length
+    return fields
+
+
+def proof_validity_end_unix(plan):
+    """The earliest not-after of every signed proof frame in the plan's 01A-01D arguments.
+
+    01A's two possessions and each envelope of 01C's proof frame and 01D's certificate frame are
+    frame(message, positions, signatures) whose message ends with u64 not-before, u64 not-after; 01B's certificate
+    is frame(id, hash, version, not-before, not-after, positions, signatures)."""
+    def window(not_before, not_after):
+        require(len(not_before) == 8 and len(not_after) == 8 and
+                int.from_bytes(not_before, "big") < int.from_bytes(not_after, "big"),
+                "proof frame validity unreadable; nothing signed")
+        return int.from_bytes(not_after, "big")
+
+    def envelope_end(raw):
+        envelope = frame_fields(raw)
+        require(len(envelope) == 3, "proof envelope differs; nothing signed")
+        message = frame_fields(envelope[0])
+        require(len(message) >= 2, "proof message differs; nothing signed")
+        return window(message[-2], message[-1])
+
+    args = {row["id"]: row["arguments"] for row in plan["steps"]}
+    ends = [envelope_end(bytes.fromhex(args["01A"][2])), envelope_end(bytes.fromhex(args["01A"][3]))]
+    certificate = frame_fields(bytes.fromhex(args["01B"][5]))
+    require(len(certificate) == 7, "01B certificate differs; nothing signed")
+    ends.append(window(certificate[3], certificate[4]))
+    for ident, index in (("01C", 1), ("01D", 2)):
+        envelopes = frame_fields(bytes.fromhex(args[ident][index]))
+        require(len(envelopes) == 3, ident + " proof frames differ; nothing signed")
+        ends += [envelope_end(raw) for raw in envelopes]
+    return min(ends) / 1000
+
+
+def step_bound_seconds(plan, row):
+    """The longest one step can take under the runner's own bounds, from its prestate to its oracle."""
+    attempts, interval = row["poll_attempts"], row["poll_interval_seconds"]
+    receipt_window = attempts * 5 + max(0, attempts - 1) * interval  # capture_step's receipt deadline
+    reads = (1  # prestate
+             + 2  # network config, send
+             + 2  # finalized status and header
+             + len(row["readbacks"])
+             + NATIVE_KEY_READS * (1 + len(row["related_record_keys"])))
+    seconds = reads * HTTP_BOUND_SECONDS + SIGN_BOUND_SECONDS + receipt_window + DECODE_BOUND_SECONDS
+    if row["id"] == "01D":
+        seconds += 3 * HTTP_BOUND_SECONDS  # B_reg prestate heights
+        if plan.get("binding_schema") == "op01-native-keys-v1":
+            seconds += 4 * NATIVE_KEY_READS * HTTP_BOUND_SECONDS  # registration postflight
+        seconds += plan["breg_selection"]["max_wall_seconds"] + 5  # NativeIO.breg subprocess bound
+    return seconds
+
+
+def time_budget(limits, plan):
+    """Time left before the earlier of the two ends against the time every step may take."""
+    end = min(limits["node_end_unix"], limits["proof_end_unix"])
+    per_step = {row["id"]: step_bound_seconds(plan, row) for row in plan["steps"]}
+    needed = sum(per_step.values())
+    left = end - time.time()
+    return {"node_end_unix": limits["node_end_unix"], "proof_end_unix": limits["proof_end_unix"],
+            "binding_limit": ("proof frame validity" if limits["proof_end_unix"] <= limits["node_end_unix"]
+                              else "node process lifetime"),
+            "needed_seconds": needed, "per_step_seconds": per_step, "left_seconds": round(left, 3),
+            "latest_enforcement_unix": end - needed, "sufficient": left >= needed}
 
 
 def rehearse_receipt_window(io, row, folder):
@@ -1007,7 +1137,13 @@ def execute(plan, manifest, io, root, stop_before_sign=False):
     earlier = {}
     try:
         attempts = attempt_journal(getattr(io, "assembly", root.parent))
-        await_enforcement(io, manifest, root)
+        limits = io.time_limits(manifest, plan)
+        # The rehearsal measures the real enforcement time up to the earlier end; a live run stops waiting at the
+        # last moment every step could still finish.
+        latest = (min(limits["node_end_unix"], limits["proof_end_unix"]) if stop_before_sign
+                  else time_budget(limits, plan)["latest_enforcement_unix"])
+        await_enforcement(io, manifest, root, latest_unix=latest)
+        budgeted = False
         if plan.get("binding_schema") == "op01-native-keys-v1":
             put_new(root / "GENESIS-READBACK.json", io.genesis_preflight(manifest, plan))
         for row in plan["steps"]:
@@ -1020,6 +1156,13 @@ def execute(plan, manifest, io, root, stop_before_sign=False):
             breg_pre_heights = io.breg_prestate(manifest) if ident == "01D" else None
             if breg_pre_heights is not None:
                 put_new(folder / "BREG-PREHEIGHTS.json", breg_pre_heights)
+            if not budgeted:
+                # Before the first signature only: once 01A is signed the attempt never refuses on time.
+                budget = time_budget(limits, plan)
+                put_new(root / "TIME-BUDGET.json", budget)
+                require(stop_before_sign or budget["sufficient"],
+                        "OP01 time budget insufficient before the first signature; nothing signed")
+                budgeted = True
             if stop_before_sign:
                 window = rehearse_receipt_window(io, row, folder)
                 put_new(root / "RESULT.json", {"status": "PRE-SIGNATURE-READY; NO SIGNING OR SUBMISSION",
