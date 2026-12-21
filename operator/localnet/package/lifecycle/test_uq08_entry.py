@@ -50,7 +50,9 @@ class UQ08EntryTests(unittest.TestCase):
             inventory = assembly / 'lifecycle-runtime.sha256'
             inventory.write_text(hashlib.sha256(member.read_bytes()).hexdigest() + '  member.txt\n')
             manifest = assembly / 'manifest.json'
-            manifest.write_text(json.dumps({'lifecycle_runtime_sha256': hashlib.sha256(inventory.read_bytes()).hexdigest()}))
+            (assembly / 'package').mkdir()
+            manifest.write_text(json.dumps({'package_root': str(assembly / 'package'),
+                                            'lifecycle_runtime_sha256': hashlib.sha256(inventory.read_bytes()).hexdigest()}))
             digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
             called = []
 

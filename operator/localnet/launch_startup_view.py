@@ -609,7 +609,7 @@ def operator_window_check(man, now):
 
 
 INNER = r'''
-import json, os, subprocess, sys, time
+import hashlib, json, os, subprocess, sys, time
 from pathlib import Path
 
 def live_roles(guard):
@@ -631,6 +631,11 @@ def live_roles(guard):
     return found
 
 plan = json.load(open(sys.argv[1])); results = []; started = False; failed = False
+resolver = Path(plan["assembly"]) / "public_manifest_paths.py"
+if hashlib.sha256(resolver.read_bytes()).hexdigest() != plan["public_path_resolver_sha256"]:
+    raise SystemExit("public result path resolver differs from sealed identity")
+sys.path.insert(0, plan["assembly"])
+from public_manifest_paths import public_run_result
 for step in plan["steps"]:
     if failed and step["name"] not in ("shutdown", "sp213exit"): continue
     if step["name"] in ("shutdown", "sp213exit") and not started: continue
@@ -663,8 +668,9 @@ start_began = next((r["began_unix"] for r in results if r["name"] == "start"), N
 window = plan.get("operator_window")
 inside = bool(start_began is not None and isinstance(window, list) and len(window) == 2
               and window[0] <= start_began <= window[1])
-json.dump({"results": results, "interfaces": [l["ifname"] for l in json.loads(links)],
+json.dump(public_run_result({"results": results, "interfaces": [l["ifname"] for l in json.loads(links)],
            "start_began_unix": start_began, "operator_window": window, "start_inside_window": inside},
+          plan["assembly"], plan["work"], plan["out"]),
           open(plan["out"] + "/RESULT.json", "w"), indent=1)
 sys.exit(1 if failed else 0)
 '''
@@ -973,6 +979,8 @@ class NativeReceiptCollector:
         aggregate = {"schema": "drwa-d16-authenticated-native-aggregate-v1", "manifest_sha256": manifest_sha256,
                      "native_package_sha256": native_sha256, "roles": public,
                      "native_grant_acceptance_established": True, "aggregate_output_origin_established": True}
+        from public_manifest_paths import require_public_paths
+        require_public_paths(aggregate)
         target = out / "NATIVE_D16_AGGREGATE.json"
         with target.open("x") as file:
             json.dump(aggregate, file, sort_keys=True, indent=2)
@@ -1297,7 +1305,16 @@ def main():
     raw = Path(manifest_path).read_bytes()
     if hashlib.sha256(raw).hexdigest() != digest:
         raise SystemExit("manifest digest differs")
-    man = json.loads(raw)
+    public = json.loads(raw)
+    expected_resolver = public.get("public_path_resolver_sha256")
+    if not isinstance(expected_resolver, str) or len(expected_resolver) != 64:
+        raise SystemExit("public path resolver identity missing")
+    assembly = Path(manifest_path).resolve(strict=True).parent
+    for resolver in (assembly / "public_manifest_paths.py", OPERATOR_ROOT / "public_manifest_paths.py"):
+        if not resolver.is_file() or resolver.is_symlink() or hashlib.sha256(resolver.read_bytes()).hexdigest() != expected_resolver:
+            raise SystemExit("public path resolver differs from sealed identity")
+    from public_manifest_paths import runtime_manifest
+    man = runtime_manifest(public, assembly)
     if "node_build_selection" in man and man.get("d16_native_receipt_contract") != {
             "schema": NATIVE_RECEIPT_SCHEMA, "socket_leaf": NATIVE_RECEIPT_SOCKET,
             "required_roles": 12, "phases": list(NATIVE_PHASES)}:
@@ -1446,7 +1463,9 @@ exit $rc
     if mode == "session" and "node_build_selection" in man:
         role_guard = {"executable": facts["node_binary"], "cwd": str(root / "node"),
                       "roles": [{"id": r["id"], "working_directory": r["working_directory"]} for r in roles]}
-    (work / "plan.json").write_text(json.dumps({"steps": steps, "out": str(out), "operator_window":
+    (work / "plan.json").write_text(json.dumps({"steps": steps, "out": str(out), "work": str(work),
+                                                "assembly": str(assembly),
+                                                "public_path_resolver_sha256": expected_resolver, "operator_window":
                                                 (window_record or {}).get("operator_window"),
                                                 "native_role_guard": role_guard}, indent=1) + "\n")
     env = {"PATH": path, "LC_ALL": "C.UTF-8", "HOME": str(work), "TERM": "xterm"} | env_m
@@ -1471,13 +1490,18 @@ exit $rc
     rc = child.wait(); stop.set(); thread.join(); client_thread.join()
     if collector is not None:
         collector.close()
-    (out / "PUBLISHER.json").write_text(json.dumps(log, indent=1) + "\n")
+    # The full grant contains host paths and process subjects. Keep it in the
+    # private operator work area; publish only role IDs and grant digests.
+    (work / "OPERATOR_PUBLISHER_PRIVATE.json").write_text(json.dumps(log, indent=1) + "\n")
+    from public_manifest_paths import public_publisher_record, require_public_paths
+    public_publisher = public_publisher_record(log)
+    (out / "PUBLISHER.json").write_text(json.dumps(public_publisher, indent=1) + "\n")
     try:
         inner_result = json.loads((out / "RESULT.json").read_text())
     except (OSError, ValueError):
         inner_result = {}
     inside = inner_result.get("start_inside_window") is True
-    summary = {"bwrap_exit": rc, "result": str(out / "RESULT.json"), "grants_issued": sorted(log.get("issued", {})),
+    summary = {"bwrap_exit": rc, "result": "out/RESULT.json", "grants_issued": sorted(log.get("issued", {})),
                "start_began_unix": inner_result.get("start_began_unix"), "start_inside_window": inside,
                "window_report": "inside the operator window" if inside else "OUTSIDE the operator window"}
     issuance = d16_role_grant_issuance(man, digest, mode, facts, roles, rec, log.get("issued"))
@@ -1495,6 +1519,7 @@ exit $rc
             summary["aggregate_output_origin_established"] = False
             summary["native_receipt_refusal"] = str(err)[:160]
             rc = 1
+    require_public_paths(summary)
     print(json.dumps(summary))
     return rc
 

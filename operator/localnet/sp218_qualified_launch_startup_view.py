@@ -719,7 +719,9 @@ def private_lifecycle_source(man, manifest_path, digest, mode):
     """Exact scoped native client only; an ordinary readiness session has none."""
     if mode not in ("session", "diagnose") or "lifecycle_runtime_sha256" not in man:
         return None
-    assembly = Path(man["package_root"]).parent
+    assembly = Path(manifest_path).resolve(strict=True).parent
+    if Path(man["package_root"]) != assembly / "package":
+        raise ValueError("private lifecycle package root differs")
     if Path(manifest_path).resolve(strict=True) != assembly / "manifest.json":
         raise ValueError("private lifecycle manifest is not the sealed assembly member")
     runtime = assembly / "lifecycle-runtime.sha256"
@@ -993,12 +995,35 @@ def d16_role_grant_issuance(man, digest, mode, facts, roles, record, issued):
         return result | {"status": "UNAVAILABLE", "published_grant_count": None, "role_grants": None}
 
 
+def selected_sp218_manifest(manifest_path, raw):
+    """Resolve public paths from the selected sealed manifest, before runtime use."""
+    public = json.loads(raw)
+    expected = public.get("public_path_resolver_sha256")
+    if expected is None:
+        if not Path(public.get("package_root", "")).is_absolute():
+            raise ValueError("legacy package root is not absolute")
+        return public
+    resolver = Path(manifest_path).resolve(strict=True).parent / "public_manifest_paths.py"
+    if (not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)
+            or resolver.is_symlink() or not resolver.is_file()
+            or hashlib.sha256(resolver.read_bytes()).hexdigest() != expected):
+        raise ValueError("selected public path resolver differs")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("sp218_selected_public_paths", resolver)
+    paths = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(paths)
+    man = paths.selected_runtime_manifest(manifest_path, raw)
+    if Path(man["package_root"]) != Path(manifest_path).resolve(strict=True).parent / "package":
+        raise ValueError("selected SP2-18 package root differs")
+    return man
+
+
 def main():
     manifest_path, digest, work, mode, *rest = sys.argv[1:]
     raw = Path(manifest_path).read_bytes()
     if hashlib.sha256(raw).hexdigest() != digest:
         raise SystemExit("manifest digest differs")
-    man = json.loads(raw)
+    man = selected_sp218_manifest(Path(manifest_path), raw)
     root = Path(man["package_root"]); env_m = man["operator_env"]
     anchor = env_m["NATIVE_DRWA_STARTUP_RECORD"]; overlay = env_m["NATIVE_DRWA_OVERLAY"]
     identity = man["native_package_identity"]["sha256"]

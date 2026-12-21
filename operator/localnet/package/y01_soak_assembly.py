@@ -91,7 +91,7 @@ def prepare(base, staged, expected_manifest_sha256, budget_raw):
     need(type(expected_manifest_sha256) is str and HEX64.fullmatch(expected_manifest_sha256) and
          sha(raw) == expected_manifest_sha256 and not staged.exists() and
          not staged.is_symlink(), "base candidate seal or destination differs")
-    original = json.loads(raw)
+    original = runtime.selected_manifest(base, raw)
     package = base / "package"
     need(original.get("schema") == "f3-sealed-localnet-manifest-v1" and
          original.get("package_root") == str(package) and
@@ -156,7 +156,7 @@ def stage_canonical(staged, node_worktree, config_members):
          not (staged / "manifest.json").exists() and
          type(config_members) is dict and set(config_members) == CANONICAL_NAMES and
          node_worktree.is_dir(), "canonical stage inputs absent")
-    base = json.loads(file(staged, "Y01_BASE_MANIFEST.json"))
+    base = runtime.selected_manifest(staged, file(staged, "Y01_BASE_MANIFEST.json"), 'Y01_BASE_MANIFEST.json')
     funding_record = json.loads(file(package, "soak/funding.json"))
     for name, member in config_members.items():
         need(type(member) is str and member.startswith("node/config/") and
@@ -219,7 +219,7 @@ def finalize(staged, native, execution=None):
     package = staged / "package"
     prep = json.loads(file(staged, "Y01_PREPARE.json"))
     base_raw = file(staged, "Y01_BASE_MANIFEST.json")
-    base = json.loads(base_raw)
+    base = runtime.selected_manifest(staged, base_raw, 'Y01_BASE_MANIFEST.json')
     need(prep.get("schema") == "y01-soak-funded-stage-v1" and
          prep.get("status") == "AWAITING_NATIVE_FRESH_GENESIS; NO SEND" and
          prep.get("base_manifest_sha256") == sha(base_raw) and
@@ -303,6 +303,11 @@ def finalize(staged, native, execution=None):
          result.get("frozen_operator", {}).get("canonical_deploy_commit") == prep["deploy_commit"] and
          result.get("clock", {}).get("genesis_start") == selected.get("genesis_start"),
          "frozen tuple launch coordinate differs")
+    if 'public_path_resolver_sha256' in result:
+        resolver = staged / 'public_manifest_paths.py'
+        spec = importlib.util.spec_from_file_location('y01_public_projection', resolver)
+        paths = importlib.util.module_from_spec(spec); spec.loader.exec_module(paths)
+        result = paths.public_manifest(result, staged)
     raw = (json.dumps(result, sort_keys=True) + "\n").encode()
     (staged / "manifest.json").write_bytes(raw)
     digest = sha(raw)
@@ -315,7 +320,7 @@ def verify(staged, expected_manifest_sha256):
     raw = file(staged, "manifest.json")
     need(type(expected_manifest_sha256) is str and HEX64.fullmatch(expected_manifest_sha256) and
          sha(raw) == expected_manifest_sha256, "frozen soak manifest differs")
-    manifest = json.loads(raw)
+    manifest = runtime.selected_manifest(staged, raw)
     package = staged / "package"
     need(manifest.get("package_root") == str(package) and
          manifest.get("y01_soak_budget_sha256") == BUDGET_SHA and

@@ -32,6 +32,7 @@ def load(name, filename):
 op01 = load("y01_frames_op01", "p7-op01-runner.py")
 records = load("y01_frames_records", "op01-record-common.py")
 plan_module = load("y01_frames_plan", "y01_soak_plan.py")
+runtime = load("y01_frames_runtime", "y01_soak_runtime.py")
 
 
 def need(ok, why):
@@ -103,7 +104,7 @@ def build(assembly, plan, materials):
     assembly = Path(assembly)
     manifest_raw = (assembly / "manifest.json").read_bytes()
     need(sha(manifest_raw) == plan.get("manifest_sha256"), "frozen manifest differs")
-    manifest = json.loads(manifest_raw)
+    manifest = runtime.selected_manifest(assembly, manifest_raw)
     need(manifest.get("schema") == "f3-sealed-localnet-manifest-v1" and
          manifest.get("package_root") == str(assembly / "package"), "frozen package scope differs")
     release = json.loads(member(assembly, manifest, "node/config/release.json"))
@@ -230,7 +231,7 @@ def verify_live_predecessor(io, manifest, step, captured, folder):
          type(manifest) is dict and hasattr(io, "assembly"),
          "live predecessor input missing")
     manifest_raw = (Path(io.assembly) / "manifest.json").read_bytes()
-    need(manifest == json.loads(manifest_raw), "live predecessor manifest differs")
+    need(manifest == runtime.selected_manifest(Path(io.assembly), manifest_raw), "live predecessor manifest differs")
     tx_hash = captured.get("tx_hash")
     header = captured.get("header", {})
     receipt = captured.get("receipt", {}).get("transaction", {})
@@ -275,7 +276,7 @@ def materialize_live(packet, ident, now_ms, io, manifest, captured, folder):
          "live candidate packet missing")
     manifest_raw = (Path(io.assembly) / "manifest.json").read_bytes()
     need(sha(manifest_raw) == packet.get("manifest_sha256") and
-         manifest == json.loads(manifest_raw) and
+         manifest == runtime.selected_manifest(Path(io.assembly), manifest_raw) and
          packet.get("node_commit") == manifest.get("node", {}).get("commit") and
          packet.get("deploy_commit") ==
          manifest.get("frozen_operator", {}).get("canonical_deploy_commit"),

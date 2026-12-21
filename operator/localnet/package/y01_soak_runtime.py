@@ -5,6 +5,7 @@ The caller must pin the returned profile digest in the frozen soak manifest.
 This module does not change the sealed OP01 or ordinary package.
 """
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -17,6 +18,15 @@ FILES = ("runtime-seconds", "runtime-scope", "local-overrides.sh", "profile.json
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def selected_manifest(assembly, raw=None, name='manifest.json'):
+    assembly = Path(assembly)
+    resolver = assembly / 'public_manifest_paths.py'
+    if not resolver.is_file(): resolver = Path(__file__).resolve().parent.parent / 'public_manifest_paths.py'
+    spec = importlib.util.spec_from_file_location('y01_selected_public_paths', resolver)
+    paths = importlib.util.module_from_spec(spec); spec.loader.exec_module(paths)
+    return paths.selected_runtime_manifest(assembly / name, raw)
 
 
 def require(ok, reason):
@@ -169,7 +179,7 @@ def verify_sealed_assembly(assembly, expected_manifest_sha256):
             assembly.is_dir() and not assembly.is_symlink() and regular(manifest) and
             digest(manifest.read_bytes()) == expected_manifest_sha256,
             "frozen soak manifest missing or changed")
-    record = json.loads(manifest.read_bytes())
+    record = selected_manifest(assembly)
     package = assembly / "package"
     require(record.get("schema") == "f3-sealed-localnet-manifest-v1" and
             record.get("package_root") == str(package) and

@@ -19,8 +19,33 @@ scripts="$a/pinned/node-source/scripts/testnet"
  echo 'start-record check: sealed manifest or pinned node launcher missing' >&2; exit 1; }
 # The three operator environment values, exactly as the launch view passes them (launch_startup_view.py env_m).
 mapfile -t operator_env < <(python3 -I -B -c '
-import json, sys
-env = json.load(open(sys.argv[1]))["operator_env"]
+import hashlib, json, sys
+from pathlib import Path
+manifest = Path(sys.argv[1]).resolve(strict=True)
+public = json.loads(manifest.read_bytes())
+if public.get("schema") == "MEASUREMENT-ONLY-sp218-runtime-v1":
+    # The measured reference is private and intentionally has no public
+    # projection. It still runs the same pinned native start-time refusals.
+    if (public.get("marker") != "MEASUREMENT-ONLY" or public.get("pin") != "candidate"
+            or "measurement" not in manifest.parts or "public_path_resolver_sha256" in public
+            or public.get("package_root") != str(manifest.parent / "package")):
+        raise SystemExit("start-record check: measurement candidate differs")
+    env = public["operator_env"]
+    pkg = manifest.parent / "package"
+    anchor = env.get("NATIVE_DRWA_STARTUP_RECORD", "")
+    record = anchor.split(":", 2)
+    if (env.get("LOCAL_OVERRIDES") != str(pkg / "local-overrides.sh")
+            or env.get("NATIVE_DRWA_OVERLAY") != str(pkg / "node/config/drwa.toml")
+            or len(record) != 3
+            or record[2] != str(pkg / "node/config/drwa-startup-record.json")):
+        raise SystemExit("start-record check: measurement operator paths differ")
+else:
+    resolver = manifest.parent / "public_manifest_paths.py"
+    if resolver.is_symlink() or not resolver.is_file() or hashlib.sha256(resolver.read_bytes()).hexdigest() != public.get("public_path_resolver_sha256"):
+        raise SystemExit("start-record check: public path resolver differs")
+    sys.path.insert(0, str(manifest.parent))
+    from public_manifest_paths import runtime_manifest
+    env = runtime_manifest(public, manifest.parent)["operator_env"]
 if set(env) != {"LOCAL_OVERRIDES", "NATIVE_DRWA_STARTUP_RECORD", "NATIVE_DRWA_OVERLAY"}:
     raise SystemExit("start-record check: operator environment differs")
 for key in ("LOCAL_OVERRIDES", "NATIVE_DRWA_STARTUP_RECORD", "NATIVE_DRWA_OVERLAY"):

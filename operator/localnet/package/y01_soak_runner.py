@@ -64,7 +64,7 @@ def materialize_post(assembly, packet, ident, evidence, now_ms,
     need(packet.get("manifest_sha256") == runtime.digest(manifest_raw),
          "post-01D frozen manifest differs")
     runtime.verify_sealed_assembly(assembly, packet["manifest_sha256"])
-    manifest = json.loads(manifest_raw)
+    manifest = runtime.selected_manifest(assembly, manifest_raw)
     package = assembly / "package"
     callback = canonical_gate.make_verifier(
         manifest, package, package / "soak/drwasoakcanonicalverify", prior_final,
@@ -220,7 +220,7 @@ class SoakNativeIO(op01.NativeIO):
                                        row.get("id"), signed)
         runtime.verify_sealed_assembly(assembly, manifest_sha)
         need(tx_hash == capture.signed_original_hash(
-                 assembly, json.loads(manifest_raw), signed),
+                 assembly, runtime.selected_manifest(assembly, manifest_raw), signed),
              "OP01 signed hash differs before journal")
         self._soak_send_ready = (row.get("id"), tx_hash,
             runtime.digest(json.dumps(signed, sort_keys=True,
@@ -231,7 +231,7 @@ class SoakNativeIO(op01.NativeIO):
         assembly = Path(self.assembly)
         manifest_raw = (assembly / "manifest.json").read_bytes()
         expected_manifest = runtime.digest(manifest_raw)
-        need(manifest == json.loads(manifest_raw), "caller manifest differs from frozen package")
+        need(manifest == runtime.selected_manifest(assembly, manifest_raw), "caller manifest differs from frozen package")
         runtime.verify_sealed_assembly(assembly, expected_manifest)
         override = assembly / "package/local-overrides.sh"
         need(override.is_file() and not override.is_symlink() and
@@ -270,7 +270,7 @@ def execute_19(assembly, plan, first_plan, first_packet, post_packet,
     manifest_sha = runtime.digest(raw)
     runtime.verify_sealed_assembly(assembly, manifest_sha)
     assembly_module.verify(assembly, manifest_sha)
-    manifest = json.loads(raw)
+    manifest = runtime.selected_manifest(assembly, raw)
     need(type(io) is SoakNativeIO and Path(io.assembly) == assembly and
          callable(evidence_provider) and callable(prior_final) and
          type(first_plan) is dict and type(plan) is dict and

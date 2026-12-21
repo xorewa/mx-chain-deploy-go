@@ -2,15 +2,16 @@
 import {Account,Address,KeyPair,Transaction} from '@multiversx/sdk-core';
 import {readFileSync,readlinkSync} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {join} from 'node:path';
+import {join,dirname,resolve,isAbsolute} from 'node:path';
 const need=(ok)=>{if(!ok)throw Error('selected U original or signer differs');};
 const sha=raw=>createHash('sha256').update(raw).digest('hex');
 try{
   need(readlinkSync('/proc/self/fd/0').startsWith('pipe:[')&&readlinkSync('/proc/self/fd/1').startsWith('pipe:['));
   const pkg=process.env.RWA_DRWA_LOCALNET_PACKAGE;
-  const raw=readFileSync(process.env.RWA_DRWA_LOCALNET_MANIFEST);
+  const manifestFile=process.env.RWA_DRWA_LOCALNET_MANIFEST;
+  const raw=readFileSync(manifestFile);
   const manifest=JSON.parse(raw);
-  need(pkg===manifest.package_root&&sha(raw)===process.env.RWA_SP218_MANIFEST_SHA256);
+  need(pkg===(manifest.package_root==="package" ? resolve(dirname(manifestFile),"package") : (isAbsolute(manifest.package_root) ? manifest.package_root : null))&&sha(raw)===process.env.RWA_SP218_MANIFEST_SHA256);
   const input=JSON.parse(readFileSync(0,'utf8'));
   need(Object.keys(input).sort().join(',')==='index,issuer_private_hex,tx'&&
        [0,1].includes(input.index)&&typeof input.issuer_private_hex==='string'&&

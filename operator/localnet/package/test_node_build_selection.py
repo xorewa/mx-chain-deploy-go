@@ -124,6 +124,11 @@ class BuildSelectionTests(unittest.TestCase):
         fixture = test_package.PackageTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
+        # The real assembler places the selected source under this assembly.
+        # Keep the synthetic build outside, but seal against that same selected
+        # path shape so the public manifest has no host source operand.
+        selected_source = fixture.root / 'pinned/node-source'
+        selected_source.mkdir(parents=True)
         fixture_artifacts(fixture.root/'fixture-modules', fixture.pkg/'native-vm')
         fixture.config_fixture(qualification=receipt is not None)
         populate_fixture_members(fixture.pkg)
@@ -138,7 +143,7 @@ class BuildSelectionTests(unittest.TestCase):
         shutil.copyfile(binary, fixture.pkg/'node/node')
         mode = 'ordinary'
         if receipt is not None:
-            (fixture.root/'pinned').mkdir()
+            (fixture.root/'pinned').mkdir(exist_ok=True)
             (fixture.root/'pinned/node-build-selection.json').write_text(json.dumps(receipt))
             mode = selection.QUALIFICATION
         sources = fixture.root/'sources.json'
@@ -146,7 +151,7 @@ class BuildSelectionTests(unittest.TestCase):
         for name in ('monitor.py','monitor.sh'):
             (fixture.root/name).write_text('inert fixture')
         for script, args in (('make-profile.py', (fixture.pkg, sources)),
-                             ('seal-package.py', (fixture.root, source, mode))):
+                             ('seal-package.py', (fixture.root, selected_source, mode))):
             result = test_package.run(script, *args)
             self.assertEqual(result.returncode, 0, result.stderr)
         manifest = json.loads((fixture.root/'manifest.json').read_text())

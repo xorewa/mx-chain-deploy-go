@@ -1,8 +1,10 @@
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
+import shutil
 import tempfile
 import unittest
 
@@ -97,6 +99,24 @@ class SealedAssembly(unittest.TestCase):
         self.assertIn("export LOCALNET_RUNTIME_SCOPE_SHA256=" +
                       RUNTIME.digest(b"soak\n"),
                       (self.package / "local-overrides.sh").read_text())
+
+    def test_public_relative_manifest_resolves_only_after_resolver_pin(self):
+        self.seal()
+        source = PATH.parent.parent / 'public_manifest_paths.py'
+        shutil.copy2(source, self.root / 'public_manifest_paths.py')
+        spec = importlib.util.spec_from_file_location('soak_fixture_public_paths', source)
+        paths = importlib.util.module_from_spec(spec); spec.loader.exec_module(paths)
+        record = json.loads((self.root / 'manifest.json').read_bytes())
+        record['public_path_resolver_sha256'] = hashlib.sha256(source.read_bytes()).hexdigest()
+        public = paths.public_manifest(record, self.root)
+        (self.root / 'manifest.json').write_text(json.dumps(public))
+        digest = RUNTIME.digest((self.root / 'manifest.json').read_bytes())
+        self.assertEqual(RUNTIME.verify_sealed_assembly(self.root, digest)['seconds'], 21279)
+        public['public_path_resolver_sha256'] = '0' * 64
+        (self.root / 'manifest.json').write_text(json.dumps(public))
+        digest = RUNTIME.digest((self.root / 'manifest.json').read_bytes())
+        with self.assertRaisesRegex(ValueError, 'resolver differs'):
+            RUNTIME.verify_sealed_assembly(self.root, digest)
 
     def test_scope_member_symlink_and_override_census_refuse(self):
         self.seal()

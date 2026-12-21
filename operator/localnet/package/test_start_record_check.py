@@ -3,14 +3,17 @@ package before it is staged or launched (entry 316; the 17 Dec Round 54 D16 star
 and preflight accepted). No node, network or key. The pinned launcher here is a fixture whose refusals are the Node
 Round 54 config.sh text of requireNativeDRWANativeHistory; the real pinned launcher is exercised on a real assembly."""
 import json
+import hashlib
 import os
 import shutil
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
 CHECK = HERE / 'start-record-check.sh'
 
 # Node Round 54 scripts/testnet/include/config.sh:14-32, verbatim body of the NativeHistory refusal.
@@ -75,7 +78,12 @@ def make_assembly(a, roles, overrides='export NATIVE_CONFIG_PREFLIGHT=1 SHARDCOU
     env = operator_env or {'LOCAL_OVERRIDES': str(local),
                            'NATIVE_DRWA_STARTUP_RECORD': '0' * 64 + ':' + str(len(text)) + ':' + str(record),
                            'NATIVE_DRWA_OVERLAY': str(cfg / 'drwa.toml')}
-    (a / 'manifest.json').write_text(json.dumps({'operator_env': env}))
+    resolver = HERE.parent / 'public_manifest_paths.py'
+    shutil.copy2(resolver, a / 'public_manifest_paths.py')
+    from public_manifest_paths import public_manifest
+    (a / 'manifest.json').write_text(json.dumps(public_manifest({
+        'operator_env': env,
+        'public_path_resolver_sha256': hashlib.sha256(resolver.read_bytes()).hexdigest()}, a)))
     return a
 
 
@@ -101,6 +109,38 @@ class StartRecordCheckTests(unittest.TestCase):
     def check(self, a):
         return subprocess.run(['bash', str(CHECK), str(a)], capture_output=True, text=True,
                               env={'PATH': os.environ['PATH']})
+
+    def test_private_measurement_candidate_keeps_native_refusals(self):
+        from public_manifest_paths import runtime_manifest
+        with tempfile.TemporaryDirectory() as directory:
+            assembly = Path(directory) / 'measurement/candidate'
+            assembly.mkdir(parents=True)
+            make_assembly(assembly, [{'Bytes': 8388608, 'Entries': 32768}])
+            manifest = assembly / 'manifest.json'
+            public = json.loads(manifest.read_text())
+            private = runtime_manifest(public, assembly)
+            private.pop('public_path_resolver_sha256')
+            private.update(schema='MEASUREMENT-ONLY-sp218-runtime-v1', marker='MEASUREMENT-ONLY',
+                           pin='candidate', package_root=str(assembly / 'package'))
+            manifest.write_text(json.dumps(private))
+            self.assertEqual(self.check(assembly).returncode, 0)
+            for change in ({'marker': 'other'}, {'pin': 'reference'},
+                           {'package_root': '/tmp/unselected'},
+                           {'public_path_resolver_sha256': '0' * 64}):
+                with self.subTest(change=tuple(change)):
+                    manifest.write_text(json.dumps(private | change))
+                    self.assertNotEqual(self.check(assembly).returncode, 0)
+            for field in ('LOCAL_OVERRIDES', 'NATIVE_DRWA_STARTUP_RECORD', 'NATIVE_DRWA_OVERLAY'):
+                with self.subTest(field=field):
+                    changed_env = private['operator_env'] | {field: str(assembly.parent / 'unselected')}
+                    manifest.write_text(json.dumps(private | {'operator_env': changed_env}))
+                    self.assertNotEqual(self.check(assembly).returncode, 0)
+            manifest.write_text(json.dumps(private))
+            record = assembly / 'package/node/config/drwa-startup-record.json'
+            record.write_text('Mode = "original"\n[[Roles]]\nWorkingDirectory = "/w"\n')
+            refused = self.check(assembly)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn('every role needs admitted NativeHistory', refused.stderr)
 
     def test_admitted_native_history_on_every_role_passes(self):
         r = self.check(self.fixture([{'Bytes': 8388608, 'Entries': 32768}] * 12))
@@ -171,7 +211,9 @@ class StartRecordCheckTests(unittest.TestCase):
     def test_operator_environment_values_with_a_newline_refuse(self):
         a = self.fixture([{'Bytes': 8388608, 'Entries': 32768}])
         env = json.loads((a / 'manifest.json').read_text())['operator_env']
-        (a / 'manifest.json').write_text(json.dumps({'operator_env': env | {'NATIVE_DRWA_OVERLAY': 'x\ny'}}))
+        public = json.loads((a / 'manifest.json').read_text())
+        public['operator_env'] = env | {'NATIVE_DRWA_OVERLAY': 'x\ny'}
+        (a / 'manifest.json').write_text(json.dumps(public))
         r = self.check(a)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('start-record check: operator environment differs', r.stderr)

@@ -209,6 +209,9 @@ for role in roles:
 # Package-relative frozen operator, outside package to avoid recursive identity.
 operator=assembly/'operator'; operator.mkdir(exist_ok=True)
 for n in ('README.md','launch_startup_view.py','sdk_read_l8.cjs'):shutil.copy2(src/n,operator/n)
+path_resolver=src/'public_manifest_paths.py'
+shutil.copy2(path_resolver,operator/'public_manifest_paths.py')
+shutil.copy2(path_resolver,assembly/'public_manifest_paths.py')
 sys.path.insert(0,str(src))
 from frozen_operator_manifest import record_frozen_operator
 manifest_path=assembly/'manifest.json'
@@ -226,7 +229,7 @@ genesis=json.loads((cfg/'nodesSetup.json').read_text())['startTime']
 script=node_source/'scripts/testnet'
 op={'preflight':{'argv':['/bin/bash',str(script/'preflight.sh'),'--expect-package-sha256',native],'cwd':str(pkg),'timeout_seconds':30},'start':{'argv':['/bin/bash',str(script/'start.sh'),'--expect-package-sha256',native],'cwd':str(pkg),'timeout_seconds':120},'health':{'argv':['/bin/bash',str(assembly/'monitor.sh')],'cwd':str(pkg),'timeout_seconds':300},'shutdown':{'argv':['/bin/bash',str(script/'stop.sh')],'cwd':str(pkg),'timeout_seconds':60}}
 window_open = genesis-1200 if mode == QUALIFICATION else genesis-240
-manifest={'schema':'f3-sealed-localnet-manifest-v1','package_root':str(pkg),'native_package_identity':{'sha256':native},'member_count':len(members),'members':members,'frozen_operator':frozen,'node':json.loads((cfg/'release.json').read_text())['native_source']['node'],'roles':roles,'clock':{'genesis_start':genesis,'operator_window':[window_open,genesis-15]},'termui':{'target_endpoint':'127.0.0.1:10001','argv':['./termui','--address','127.0.0.1:10001']},'tmux_socket':str(tmux_socket),'sessions':list(NATIVE_TMUX_SESSIONS),'proxy':{'loopback':'127.0.0.1:7950'},'gas_schedule':{'active_file':str(gas),'generated_sha256':digest(gas),'section_sha256':hashlib.sha256(b'[DRWACarrierCost]'+sec).hexdigest()},'operator_env':{'LOCAL_OVERRIDES':str(pkg/'local-overrides.sh'),'NATIVE_DRWA_STARTUP_RECORD':anchor,'NATIVE_DRWA_OVERLAY':str(cfg/'drwa.toml')},'operator_argv':op,'monitor_sha256':digest(assembly/'monitor.sh'),'monitor_python_sha256':digest(assembly/'monitor.py'),'scope':'owner-entry-154-synthetic-localnet-only','overlay_sha256':digest(cfg/'drwa.toml')}
+manifest={'schema':'f3-sealed-localnet-manifest-v1','package_root':str(pkg),'native_package_identity':{'sha256':native},'member_count':len(members),'members':members,'frozen_operator':frozen,'node':json.loads((cfg/'release.json').read_text())['native_source']['node'],'roles':roles,'clock':{'genesis_start':genesis,'operator_window':[window_open,genesis-15]},'termui':{'target_endpoint':'127.0.0.1:10001','argv':['./termui','--address','127.0.0.1:10001']},'tmux_socket':str(tmux_socket),'sessions':list(NATIVE_TMUX_SESSIONS),'proxy':{'loopback':'127.0.0.1:7950'},'gas_schedule':{'active_file':str(gas),'generated_sha256':digest(gas),'section_sha256':hashlib.sha256(b'[DRWACarrierCost]'+sec).hexdigest()},'operator_env':{'LOCAL_OVERRIDES':str(pkg/'local-overrides.sh'),'NATIVE_DRWA_STARTUP_RECORD':anchor,'NATIVE_DRWA_OVERLAY':str(cfg/'drwa.toml')},'operator_argv':op,'monitor_sha256':digest(assembly/'monitor.sh'),'monitor_python_sha256':digest(assembly/'monitor.py'),'public_path_resolver_sha256':digest(path_resolver),'scope':'owner-entry-154-synthetic-localnet-only','overlay_sha256':digest(cfg/'drwa.toml')}
 y01_soak=os.environ.get('DRWA_Y01_SOAK','0')
 if y01_soak not in ('0','1'):
  raise ValueError('unknown Y01 soak selector')
@@ -363,7 +366,7 @@ if sp218 is not None:
  shutil.copy2(src/'sp218_launch.py',operator/'sp218_launch.py')
  shutil.copy2(src/'sp218_qualified_launch_startup_view.py',operator/'sp218_qualified_launch_startup_view.py')
  qualified=operator/'sp218_qualified_launch_startup_view.py'
- if digest(qualified)!='b613b0782bcba6a6144eef6d8f033341d10ee2d4ac3c757885cf1da68dd13bbb':
+ if digest(qualified)!='8ef4deb9bc158d31032c06c303fcbeb803f58797c2708a398febad5597d7deca':
   raise ValueError('SP2-18 selected U qualified operator differs')
  manifest['sp218_qualified_operator']={'sha256':digest(qualified),'bytes':qualified.stat().st_size}
  launcher=operator/'sp218_launch.py'
@@ -378,6 +381,7 @@ if sp218 is not None:
 from public_receipts import LOADER_RECEIPT, OUTPUT_RECEIPT
 for name in (LOADER_RECEIPT, OUTPUT_RECEIPT):
  (assembly/name).unlink(missing_ok=True)
-manifest_path.write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n')
+from public_manifest_paths import public_manifest
+manifest_path.write_text(json.dumps(public_manifest(manifest,assembly),indent=2,sort_keys=True)+'\n')
 print('Native package identity:',native)
 print('Manifest SHA-256:',digest(manifest_path))

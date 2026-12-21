@@ -45,7 +45,11 @@ def decimal(value):
 def binding(assembly, run_root, manifest_digest, node_commit, deploy_commit):
     assembly, run_root = Path(assembly), Path(run_root)
     manifest_raw, _ = pinned(assembly / "manifest.json", manifest_digest)
-    manifest = json.loads(manifest_raw)
+    resolver = assembly / "public_manifest_paths.py"
+    if not resolver.is_file(): resolver = Path(__file__).resolve().parent.parent / "public_manifest_paths.py"
+    paths_spec = importlib.util.spec_from_file_location("a2_selected_public_paths", resolver)
+    paths = importlib.util.module_from_spec(paths_spec); paths_spec.loader.exec_module(paths)
+    manifest = paths.selected_runtime_manifest(assembly / "manifest.json", manifest_raw)
     guard_spec = importlib.util.spec_from_file_location(
         "a2_package_guard", Path(__file__).with_name("a2-chain-handoff.py"))
     guard = importlib.util.module_from_spec(guard_spec)

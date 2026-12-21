@@ -33,6 +33,7 @@ restart. Both wrappers use LOCALNET_MAX_SECONDS from sealed package/local-overri
 A persisted start without its exact wrapper is refused.
 """
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -74,6 +75,28 @@ class RestartFailed(Exception):
 
 def sha256(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+def selected_runtime_manifest(manifest_path, raw):
+    """Bind operational paths to the selected manifest, after its digest check."""
+    manifest_path = Path(manifest_path).resolve(strict=True)
+    public = json.loads(raw)
+    expected = public.get('public_path_resolver_sha256')
+    if expected is None:
+        if not Path(public.get('package_root', '')).is_absolute():
+            raise RestartRefused('legacy package root is not absolute')
+        return public
+    resolver = manifest_path.parent / 'public_manifest_paths.py'
+    if (not isinstance(expected, str) or not re.fullmatch('[0-9a-f]{64}', expected) or
+            resolver.is_symlink() or not resolver.is_file() or sha256(resolver.read_bytes()) != expected):
+        raise RestartRefused('selected public path resolver differs')
+    spec = importlib.util.spec_from_file_location('selected_lifecycle_public_paths', resolver)
+    paths = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(paths)
+    result = paths.selected_runtime_manifest(manifest_path, raw)
+    if Path(result['package_root']) != manifest_path.parent / 'package':
+        raise RestartRefused('selected lifecycle package root differs')
+    return result
 
 
 def parse_anchor(anchor):

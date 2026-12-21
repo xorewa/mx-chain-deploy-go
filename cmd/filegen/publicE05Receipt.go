@@ -162,8 +162,7 @@ func e05RoleIDs(manifest publicLoaderManifest, mainMembers []string) (map[string
 // buildPublicE05 uses the existing native admission owner and its inventory,
 // plus the same pinned native handlers for their actual predicates. Reporting
 // a point is not an assertion that a node actually installed it or ran there.
-func buildPublicE05(manifest publicLoaderManifest) ([]publicE05Role, error) {
-	root := manifest.PackageRoot
+func buildPublicE05(manifest publicLoaderManifest, root string) ([]publicE05Role, error) {
 	required := []string{publicE05Overlay, "node/config/config_validator.toml", "node/config/config_observer.toml",
 		"node/config/enableEpochs.toml", "node/config/enableRounds.toml", "node/config/economics.toml", "node/config/ratings.toml"}
 	for _, member := range required {

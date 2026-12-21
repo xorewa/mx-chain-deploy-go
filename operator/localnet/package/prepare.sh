@@ -361,7 +361,11 @@ else
  fi
 fi
 export LOCAL_OVERRIDES="$pkg/local-overrides.sh"
-bash "$a/pinned/node-source/scripts/testnet/config.sh" >"$a/config-generation.log" 2>&1
+# This step precedes private SP2-18 input installation. Retain only a short
+# success marker so the later restricted-log scan cannot match public text
+# that happens to occur in the selected input archive.
+bash "$a/pinned/node-source/scripts/testnet/config.sh" >/dev/null 2>&1
+printf 'OK\n' >"$a/config-generation.log"
 if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
  [[ -n "${DRWA_SP218_GENERATED_FIXTURE:-}" && -n "${DRWA_SP218_GENERATED_FIXTURE_SHA256:-}" ]] || {
   echo 'SP2-18 selected native generation inputs absent' >&2; exit 2; }
@@ -474,9 +478,14 @@ sha256sum --check --status "$a/profile-replay.sha256"
 for attempt in 1 2; do
  work=$(mktemp -d "$pkg/.derive-XXXXXXXX")
  trap 'rm -rf -- "$work"' EXIT
+ # Native genesis reads the selected private configuration. Its own stdout
+ # and stderr must never reach a retained file, including on an error path.
+ # set -e preserves refusal on a failed derive; the marker is written only
+ # after a successful native construction.
  bwrap --die-with-parent --unshare-all --cap-drop ALL --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp \
      --bind "$work" "$work" --bind "$cfg" "$cfg" --chdir "$pkg/node" -- \
-     "$a/pinned/components/derive-genesis" "$cfg" "$work" >"$a/derive-$attempt.log" 2>&1
+     "$a/pinned/components/derive-genesis" "$cfg" "$work" >/dev/null 2>&1
+ printf 'OK\n' >"$a/derive-$attempt.log"
  if [[ "$p7_op01_four_step" == 1 ]]; then
   if [[ "$attempt" == 1 ]]; then
    cp -- "$work/op01-genesis-hashes.json" "$pkg/p7/op01-genesis-hashes.json"

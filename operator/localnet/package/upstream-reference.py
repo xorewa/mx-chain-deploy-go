@@ -256,7 +256,18 @@ def load_manifest(assembly, expected=None):
     raw=path.read_bytes()
     if expected is not None:
         require(hashlib.sha256(raw).hexdigest()==expected, "manifest digest differs")
-    man=json.loads(raw)
+    public=json.loads(raw)
+    expected=public.get('public_path_resolver_sha256')
+    if expected is not None:
+        resolver=assembly/'public_manifest_paths.py'
+        require(isinstance(expected,str) and resolver.is_file() and not resolver.is_symlink() and
+                digest(resolver)==expected,"selected public path resolver differs")
+        spec=importlib.util.spec_from_file_location('sp218_selected_public_paths',resolver)
+        paths=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(paths)
+        man=paths.selected_runtime_manifest(path,raw)
+    else:
+        man=public
     require(Path(man["package_root"])==assembly/"package", "manifest package directory differs")
     return man
 
@@ -822,8 +833,8 @@ def run_pair_lockstep(reference,candidate,work,procs,deadline):
                            obs.paired_prestate_projection(rows[1][1],craw,selected["wallets"])]
             else:
                 projected=[
-                    obs.prefix_projection(records[0],rraw,launcher,restart[0]),
-                    obs.prefix_projection(records[1],craw,launcher,restart[1])]
+                    obs.prefix_projection(records[0],rraw,launcher,restart[0],reference/"manifest.json"),
+                    obs.prefix_projection(records[1],craw,launcher,restart[1],candidate/"manifest.json")]
             release_equal_step(work,ordinal,[value[1] for value in rows],
                                lambda row: projected[0] if row is rows[0][1] else projected[1],digests)
         except Exception:
@@ -1065,7 +1076,7 @@ def verify_runtime_pair(r,c,rsha,work):
             c["clock"]["operator_window"][0]<=result["start_began_unix"]<=c["clock"]["operator_window"][1] and
             [(x["name"],x["exit"]) for x in result["results"]]==[(x,0) for x in phases],
             "actual candidate result/window/exit differs")
-    issued=json.loads((out/"PUBLISHER.json").read_text())["issued"]
+    issued=json.loads((work/"candidate/OPERATOR_PUBLISHER_PRIVATE.json").read_text())["issued"]
     require(set(issued)=={x["id"] for x in c["roles"]},"candidate actual configured-original role roster differs")
     anchor=c["operator_env"]["NATIVE_DRWA_STARTUP_RECORD"].split(":",2)[0]
     for role in c["roles"]:
@@ -1106,7 +1117,7 @@ def verify_pair(reference,candidate,r_admit,c_admit,node,proxy,work):
         return records,json.loads(restart.read_text()) if restart.is_file() else None
     rr,rs=evidence(work/"reference/sp218");cr,cs=evidence(work/"candidate/out/sp218")
     return obs.verify_segment_pair(rr,cr,(reference/"manifest.json").read_bytes(),(candidate/"manifest.json").read_bytes(),
-                                   frozen_launcher(reference),rs,cs)
+                                   frozen_launcher(reference),rs,cs,reference/"manifest.json",candidate/"manifest.json")
 
 
 def main():

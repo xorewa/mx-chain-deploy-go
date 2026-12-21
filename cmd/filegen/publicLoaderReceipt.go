@@ -158,7 +158,10 @@ func buildPublicLoaderReceipt(manifestPath, manifestDigest, executable string) (
 	if err = json.Unmarshal(raw, &manifest); err != nil {
 		return receipt, errors.New("public loader receipt manifest is not valid JSON")
 	}
-	root := manifest.PackageRoot
+	if manifest.PackageRoot != "package" {
+		return receipt, errors.New("public loader receipt package root must be package-relative")
+	}
+	root := filepath.Join(filepath.Dir(manifestPath), manifest.PackageRoot)
 	resolved, err := filepath.EvalSymlinks(root)
 	info, statErr := os.Stat(root)
 	if !filepath.IsAbs(root) || filepath.Clean(root) != root || err != nil || resolved != root || statErr != nil || !info.IsDir() {
@@ -195,7 +198,7 @@ func buildPublicLoaderReceipt(manifestPath, manifestDigest, executable string) (
 			return receipt, errors.New("public loader receipt contains an unsupported gas member name")
 		}
 		members = append(members, rel)
-		if filepath.Join(root, filepath.FromSlash(rel)) == manifest.GasSchedule.ActiveFile {
+		if filepath.Join(manifest.PackageRoot, filepath.FromSlash(rel)) == manifest.GasSchedule.ActiveFile {
 			activeFound = true
 		}
 	}
@@ -225,7 +228,7 @@ func buildPublicLoaderReceipt(manifestPath, manifestDigest, executable string) (
 	// standalone receipts retain their prior behavior. Never skip E05 on
 	// a generated manifest merely because the overlay member is missing.
 	if manifest.Schema == "f3-sealed-localnet-manifest-v1" || manifest.OverlaySHA256 != "" {
-		receipt.E05, err = buildPublicE05(manifest)
+		receipt.E05, err = buildPublicE05(manifest, root)
 		if err != nil {
 			return publicLoaderReceipt{}, err
 		}

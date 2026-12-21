@@ -39,8 +39,8 @@ func publicReceiptOrdinaryExpected() map[string]string {
 func publicReceiptFixture(t *testing.T) (string, string, *publicLoaderManifest) {
 	t.Helper()
 	base := t.TempDir()
-	root := filepath.Join(base, "fixture package with spaces")
-	manifestFile := filepath.Join(base, "fixture manifest.json")
+	root := filepath.Join(base, "package")
+	manifestFile := filepath.Join(base, "manifest.json")
 	m := &publicLoaderManifest{PackageRoot: root, Members: map[string]publicLoaderMember{}}
 	// Synthetic source/digest placeholders identify only this unit fixture, never a candidate.
 	m.NativeIdentity.SHA256 = strings.Repeat("1", 64)
@@ -87,10 +87,30 @@ func publicReceiptWriteManifest(t *testing.T, path string, m *publicLoaderManife
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The fixture uses absolute paths for its local writes. The public
+	// manifest is the package-relative projection that production seals.
+	raw = []byte(strings.ReplaceAll(string(raw), m.PackageRoot, "package"))
 	if err = os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
+func TestPublicLoaderReceiptRejectsAbsolutePublicRoot(t *testing.T) {
+	manifest, executable, m := publicReceiptFixture(t)
+	m.MemberCount = len(m.Members)
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(manifest, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+	if _, err = buildPublicLoaderReceipt(manifest, digest, executable); err == nil ||
+		!strings.Contains(err.Error(), "package-relative") {
+		t.Fatal("absolute public package root accepted", err)
+	}
 }
 
 func TestPublicLoaderReceiptUsesActualConfigLoaders(t *testing.T) {
@@ -247,8 +267,10 @@ func TestPublicLoaderReceiptOrdinaryManifestInputErrors(t *testing.T) {
 	})
 	t.Run("missing root", func(t *testing.T) {
 		manifest, executable, m := publicReceiptFixture(t)
-		m.PackageRoot = filepath.Join(filepath.Dir(m.PackageRoot), "absent")
 		digest := publicReceiptWriteManifest(t, manifest, m)
+		if err := os.Rename(filepath.Join(filepath.Dir(manifest), "package"), filepath.Join(filepath.Dir(manifest), "absent")); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := buildPublicLoaderReceipt(manifest, digest, executable); err == nil || !strings.Contains(err.Error(), "canonical directory") {
 			t.Fatal("missing package root accepted")
 		}

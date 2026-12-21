@@ -13,7 +13,7 @@ import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from role_restart import LinuxProcesses, first_node_start, native_runtime_seconds
+from role_restart import LinuxProcesses, first_node_start, native_runtime_seconds, selected_runtime_manifest
 from restart_procedure import (PASS, OP05_SCHEMA, genesis_probes,
                                result_record, write_once)
 from sp218_restart import op05, procedure_context
@@ -26,12 +26,16 @@ def procedure_deadline(first,limit,now,selected):
     return deadline
 
 
+def selected_session_manifest(path, raw):
+    return selected_runtime_manifest(path, raw)
+
+
 def run(assembly, manifest_hash, evidence):
     path=assembly/'manifest.json'
     raw=path.read_bytes()
     if hashlib.sha256(raw).hexdigest()!=manifest_hash:
         raise ValueError("sealed manifest differs")
-    manifest=json.loads(raw)
+    manifest=selected_session_manifest(path,raw)
     if manifest.get('sp218_observation_seconds')!=338:
         raise ValueError("ordinary segment budget differs")
     if hashlib.sha256((assembly/'ordinary-runtime.sha256').read_bytes()).hexdigest()!=manifest['ordinary_runtime_sha256']:
@@ -201,7 +205,8 @@ def run(assembly, manifest_hash, evidence):
             if child.poll() is None:
                 child.kill();child.wait()
     records=[json.loads(line) for line in (evidence/'OBSERVATIONS.jsonl').read_text().splitlines()]
-    verified=predicates.verify_segment_transcript(records,raw,launcher,result if selected['op05_part'] else None)
+    verified=predicates.verify_segment_transcript(records,raw,launcher,result if selected['op05_part'] else None,
+                                                  manifest_path=path)
     write_once(evidence/'VERIFICATION.json',{'status':'PASS','segment':verified['segment'],
                'manifest_sha256':manifest_hash,'observations_sha256':hashlib.sha256((evidence/'OBSERVATIONS.jsonl').read_bytes()).hexdigest()})
     return 0

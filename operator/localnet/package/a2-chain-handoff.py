@@ -2,6 +2,7 @@
 """Offline A2 stopped-copy and later-S preflight; never stops or starts a node."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -43,6 +44,12 @@ def pinned(path, expected=None):
 
 def json_file(path, expected=None):
     raw, actual = pinned(path, expected)
+    if Path(path).name == "manifest.json":
+        resolver = Path(path).parent / "public_manifest_paths.py"
+        if not resolver.is_file(): resolver = Path(__file__).resolve().parent.parent / "public_manifest_paths.py"
+        spec = importlib.util.spec_from_file_location("a2_handoff_public_paths", resolver)
+        paths = importlib.util.module_from_spec(spec); spec.loader.exec_module(paths)
+        return paths.selected_runtime_manifest(path, raw), actual
     return json.loads(raw), actual
 
 

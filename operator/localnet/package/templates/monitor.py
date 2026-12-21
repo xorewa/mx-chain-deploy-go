@@ -389,10 +389,21 @@ def v3_rehearsal_progress(first, current, selection):
    first.setdefault(role,round_number)
  return len(first)==12 and all(current[role][0]>=2 and current[role][1]-first[role]>=20 for role in first)
 
+def selected_runtime_manifest():
+ path=Path(__file__).resolve().parent/'manifest.json'
+ with path.open() as f: public=json.load(f)
+ resolver=path.parent/'public_manifest_paths.py'
+ expected=public.get('public_path_resolver_sha256')
+ if not isinstance(expected,str) or not resolver.is_file() or resolver.is_symlink() or hashlib.sha256(resolver.read_bytes()).hexdigest()!=expected:
+  raise RuntimeError('sealed public path resolver unavailable')
+ import importlib.util
+ spec=importlib.util.spec_from_file_location('selected_public_manifest_paths',resolver)
+ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+ return module.runtime_manifest(public,path.parent)
+
 def main():
  try:
-  with (Path(__file__).resolve().parent/'manifest.json').open() as f:
-   selection=json.load(f).get('ext3_v3_rehearsal')
+  selection=selected_runtime_manifest().get('ext3_v3_rehearsal')
  except FileNotFoundError:
   # The existing ordinary receipt check below owns the missing-manifest
   # refusal, after its normal observation and reconciliation sequence.
@@ -431,7 +442,7 @@ def main():
                    'changes':changes},sort_keys=True),flush=True)
  if changes:
   try:
-   with (Path(__file__).resolve().parent/'manifest.json').open() as f: selected=json.load(f)
+   selected=selected_runtime_manifest()
    validate_reassignment_roles(selected['roles'])
   except (OSError,ValueError,KeyError,TypeError):
    raise RuntimeError('sealed reassignment role bindings unavailable') from None
@@ -445,7 +456,7 @@ def main():
  cmd=['/usr/bin/tmux','-f','/dev/null','-S',sock]
  confirm_termui_shard1(cmd)
  try:
-  with (Path(__file__).resolve().parent/'manifest.json').open() as f: manifest=json.load(f)
+  manifest=selected_runtime_manifest()
  except (OSError,ValueError):
   raise RuntimeError('sealed visibility manifest unavailable') from None
  print(json.dumps(visibility_receipt(cmd,manifest,Path.cwd()),sort_keys=True),flush=True)

@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 import os
+import shutil
 from unittest import mock
 
 import launch_startup_view as lsv
@@ -54,9 +55,14 @@ class InnerOrderTests(unittest.TestCase):
     def run_plan(self, outcomes):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
+            resolver = Path(lsv.__file__).with_name("public_manifest_paths.py")
+            shutil.copyfile(resolver, out / resolver.name)
             argv = {True: ["/bin/true"], False: ["/bin/false"], None: [tmp + "/no-such-step"]}
             steps = [{"name": name, "argv": argv[ok], "cwd": tmp, "timeout": 5} for name, ok in outcomes]
-            (out / "plan.json").write_text(json.dumps({"steps": steps, "out": tmp, "operator_window": None}))
+            (out / "plan.json").write_text(json.dumps({"steps": steps, "out": tmp, "work": tmp,
+                                                         "assembly": tmp, "public_path_resolver_sha256":
+                                                         hashlib.sha256(resolver.read_bytes()).hexdigest(),
+                                                         "operator_window": None}))
             subprocess.run([sys.executable, "-I", "-B", "-c", INNER, str(out / "plan.json")], capture_output=True)
             return [(r["name"], r["exit"]) for r in json.loads((out / "RESULT.json").read_text())["results"]]
 

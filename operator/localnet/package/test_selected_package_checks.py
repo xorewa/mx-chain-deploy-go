@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import Mock, patch
 import selected_package_checks as selected
 from public_receipts import CONFIG_READERS, SCOPE, LOADER_RECEIPT, OUTPUT_RECEIPT
+from public_manifest_paths import public_manifest, public_run_result, runtime_manifest
 
 
 def raw(value):
@@ -78,7 +79,7 @@ class SelectedChecks(unittest.TestCase):
         self.write('node/config/drwa.toml',b'fixture overlay')
         self.manifest['overlay_sha256']=self.manifest['members']['node/config/drwa.toml']['sha256']
         for path in ('filegen/output/genesis.json','node/config/genesis.json'):self.write(path,b'[]')
-        self.manifest_raw=raw(self.manifest); self.expected=selected.digest(self.manifest_raw)
+        self.manifest_raw=raw(public_manifest(self.manifest,self.assembly)); self.expected=selected.digest(self.manifest_raw)
         (self.assembly/'manifest.json').write_bytes(self.manifest_raw)
         receipts=[]
         for role in ('validator','observer'):
@@ -260,6 +261,7 @@ class SelectedChecks(unittest.TestCase):
         launcher.parent.mkdir(); launcher.write_text('GASCHECK = "fixture"\n')
         m['frozen_operator']['members']={'launch_startup_view.py':{
             'sha256':selected.digest(launcher.read_bytes()),'bytes':len(launcher.read_bytes())}}
+        m=public_manifest(m,self.assembly)
         sha=selected.digest(raw(m))
         admit=self.assembly/'ADMIT.txt'
         admit.write_text(f'manifest_sha256={sha}\nnative_identity={"5"*64}\npackage_path={self.assembly}\n'
@@ -267,15 +269,17 @@ class SelectedChecks(unittest.TestCase):
         admission_sha=selected.digest(admit.read_bytes())
         work=self.assembly/'preflight-work'; out=work/'out'; out.mkdir(parents=True)
         gas=work/'gascheck.json'
-        gas.write_bytes(raw({'label':'carrier section '+'a'*64,'expected_file':m['gas_schedule']['active_file'],
-                             'expected_sha256':'b'*64,'carrier_expected':True,'roles':m['roles']}))
+        operational=runtime_manifest(m,self.assembly)
+        gas.write_bytes(raw({'label':'carrier section '+'a'*64,'expected_file':operational['gas_schedule']['active_file'],
+                             'expected_sha256':'b'*64,'carrier_expected':True,'roles':operational['roles']}))
         gas_sha=selected.digest(gas.read_bytes())
         result={'interfaces':['lo'],'start_began_unix':None,'start_inside_window':False,
                 'operator_window':None,'results':[
-                    {'name':'preflight','argv':m['operator_argv']['preflight']['argv'],'cwd':str(self.root),
+                    {'name':'preflight','argv':operational['operator_argv']['preflight']['argv'],'cwd':str(self.root),
                      'began_unix':101,'ended_unix':102,'exit':0},
                     {'name':'gascheck','argv':['python3','-I','-B','-c','fixture',str(gas)],'cwd':str(self.root),
                      'began_unix':103,'ended_unix':104,'exit':0}]}
+        result=public_run_result(result,self.assembly,work,out)
         path=out/'RESULT.json'; path.write_bytes(raw(result))
         def verify():
             return selected.admitted_preflight(self.assembly,m,sha,admit,admission_sha,path,

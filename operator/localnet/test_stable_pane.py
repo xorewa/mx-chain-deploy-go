@@ -1,5 +1,6 @@
 """No-node regression for numeric tmux pane reuse in a D16 session."""
 import os
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -21,7 +22,12 @@ class NativeStartGuardTests(unittest.TestCase):
             steps=[{"name":"start","argv":["/bin/true"],"cwd":str(root),"timeout":5},
                    {"name":"health","argv":["/usr/bin/touch",str(marker)],"cwd":str(root),"timeout":5},
                    {"name":"shutdown","argv":["/bin/true"],"cwd":str(root),"timeout":5}]
-            plan=root/'plan.json'; plan.write_text(json.dumps({"steps":steps,"out":str(out),"native_role_guard":guard}))
+            resolver = Path(__file__).with_name('public_manifest_paths.py')
+            shutil.copyfile(resolver, root / resolver.name)
+            plan=root/'plan.json'; plan.write_text(json.dumps({"steps":steps,"out":str(out),"work":str(root),
+                                                "assembly":str(root),"public_path_resolver_sha256":
+                                                hashlib.sha256(resolver.read_bytes()).hexdigest(),
+                                                "native_role_guard":guard}))
             failed=subprocess.run(['/usr/bin/python3','-I','-B','-c',INNER,str(plan)],capture_output=True,text=True,timeout=10)
             self.assertEqual(failed.returncode,1,failed.stderr)
             result=json.loads((out/'RESULT.json').read_text())['results']

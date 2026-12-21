@@ -12,7 +12,7 @@
 import assert from "./ordinary-assert.mjs";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, dirname, resolve, isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import {
   Account, Address, AddressComputer, ProxyNetworkProvider, TransactionsFactoryConfig, TransferTransactionsFactory,
@@ -34,7 +34,7 @@ assert.equal(base === "http://127.0.0.1:7950", true, "selected loopback provider
 assert.equal(process.env.RWA_CHAIN_EXPECTED_ID, "local-testnet");
 assert(pkg && manifestFile, "sealed package paths unavailable", {packagePresent:Boolean(pkg),manifestPresent:Boolean(manifestFile)}, {packagePresent:true,manifestPresent:true});
 const manifest = JSON.parse(await readFile(manifestFile, "utf8"));
-assert.equal(pkg === manifest.package_root, true, "sealed package root differs");
+assert.equal(pkg === (manifest.package_root==="package" ? resolve(dirname(manifestFile),"package") : (isAbsolute(manifest.package_root) ? manifest.package_root : null)), true, "sealed package root differs");
 async function member(name) {
   const data = await readFile(join(pkg, name));
   assert.equal(createHash("sha256").update(data).digest("hex"), manifest.members[name]?.sha256);

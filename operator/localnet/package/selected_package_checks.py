@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import time
 import tomllib
 
@@ -20,6 +21,8 @@ from public_receipts import (
     LOADER_RECEIPT, OUTPUT_DIRS, ROLES, check_loader_receipt, unique_object,
 )
 from templates.monitor import selected_visibility
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from public_manifest_paths import runtime_manifest
 
 SHARDS = (0, 1, 2, 4294967295)
 BINARY_MEMBERS = {
@@ -267,14 +270,15 @@ def verify(assembly, expected_sha, node, deploy, proxy):
     raw=manifest_path.read_bytes()
     require(digest(raw)==expected_sha,'selected manifest digest differs')
     manifest=public_json(raw); root=assembly/'package'
+    resolved=runtime_manifest(manifest,assembly)
     record=seal_verifier(assembly)
     require(record['manifest_sha256']==expected_sha,'selected sealed identity differs')
     release=public_json(member_bytes(root,manifest,'node/config/release.json'))
     selected_sources(manifest,release,node,deploy,proxy)
     overrides=selected_overrides(member_bytes(root,manifest,'local-overrides.sh'))
-    topology_roles(manifest,root)
+    topology_roles(resolved,root)
     topology_configs(manifest,root)
-    _,target,_,termui_sha=selected_visibility(manifest,root)
+    _,target,_,termui_sha=selected_visibility(resolved,root)
     sealed=public_json((assembly/LOADER_RECEIPT).read_bytes())
     schedule=epoch_readback(manifest,root,sealed)
     offline_namespace()
@@ -343,13 +347,15 @@ def admitted_preflight(assembly, manifest, manifest_sha, admission_path, admissi
     argv=phases[1]['argv']
     gas_input=result_path.parent.parent/'gascheck.json'
     require(len(literals)==1 and len(argv)==6 and argv[1:4]==['-I','-B','-c'] and
-            argv[4]==literals[0] and argv[5]==str(gas_input),'owning gascheck operands differ')
+            argv[4]=='@code/'+digest(literals[0].encode()) and argv[5]=='work/gascheck.json',
+            'owning gascheck operands differ')
     gas=public_json(pinned_evidence(gas_input,gas_input_sha))
-    schedule=manifest['gas_schedule']
+    resolved=runtime_manifest(manifest,assembly)
+    schedule=resolved['gas_schedule']
     require(gas=={'label':'carrier section '+schedule['section_sha256'],
                   'expected_file':schedule['active_file'],'expected_sha256':schedule['generated_sha256'],
                   'carrier_expected':True,
-                  'roles':[{k:r[k] for k in ('id','cwd','argv')} for r in manifest['roles']]},
+                  'roles':[{k:r[k] for k in ('id','cwd','argv')} for r in resolved['roles']]},
             'owning gascheck input differs')
     return {'status':'ADMITTED-PREFLIGHT-PASS-NOT-LAUNCH',
             'admission_sha256':admission_sha,'preflight_result_sha256':result_sha,

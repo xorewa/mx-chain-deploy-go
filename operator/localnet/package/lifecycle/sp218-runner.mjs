@@ -8,7 +8,7 @@ import {readFile,lstat} from "node:fs/promises";
 import {spawnSync} from "node:child_process";
 import {createInterface} from "node:readline";
 import {fileURLToPath} from "node:url";
-import {join} from "node:path";
+import {join,dirname,resolve,isAbsolute} from "node:path";
 import {requireOrdinary, checkFresh, checkFunding, selectedSetupPrestate, checkFeatureActivation, checkDisabledSetupWindow, featureFinalNonce, runSteps, observeSelectedOutcome, readRetainedAt, observeGuardianActivation, requireNativeAPIResponse, readCanonicalVMQueryBlock, appendRewardDiagnostic, requireRewardReadback, rewardRootReadback, rewardQueryCoordinate, guardianProjectDiagnostic, ordinaryReadStageReason, ordinaryReadRefusalDiagnostic, stepRefusalDiagnostic, projectionRootReadback, readProjectionBlock, rewardRootDiagnostic, diagnosticSpec, diagnosticPoint, approveFinalizedV3Start, corruptGuardianSignature, observeNativeReassignment, selectedFundingSources} from "./sp218-runner-core.mjs";
 
 const META=4294967295, shards=[0,1,2,META], base="http://127.0.0.1:7950";
@@ -43,7 +43,7 @@ async function poll(fn) {
 async function main() {
   requireOrdinary(process.env.RWA_CHAIN_PROVIDER_URL===base&&process.env.RWA_CHAIN_EXPECTED_ID==="local-testnet","ordinary namespace/provider selection differs");
   const rawManifest=await readFile(manifestFile), manifest=JSON.parse(rawManifest);
-  requireOrdinary(pkg===manifest.package_root&&sha(rawManifest)===process.env.RWA_SP218_MANIFEST_SHA256,"manifest differs");
+  requireOrdinary(pkg===(manifest.package_root==="package" ? resolve(dirname(manifestFile),"package") : (isAbsolute(manifest.package_root) ? manifest.package_root : null))&&sha(rawManifest)===process.env.RWA_SP218_MANIFEST_SHA256,"manifest differs");
   const segment=rpc("segment",{name:manifest.sp218_observation_segment});
   const setupPath=process.env.RWA_SP218_SETUP_RECEIPT;
   const setupPin=process.env.RWA_SP218_SETUP_RECEIPT_SHA256;

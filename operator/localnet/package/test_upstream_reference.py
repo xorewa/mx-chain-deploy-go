@@ -391,7 +391,7 @@ class ReferenceTests(unittest.TestCase):
                 'results':[{'name':v,'exit':0} for v in ('preflight','gascheck','start','health','status','sp218','shutdown')]}
             publisher={'issued':{'observer0':{'grant':{'role':'observer0','chain_id':'local-testnet',
                         'startup_record_sha256':'d'*64,'backing_path':str(root/'node_working_dirs/observer0/db/local-testnet')}}}}
-            files=[work/'reference/RESULT.json',work/'candidate/out/RESULT.json',work/'candidate/out/PUBLISHER.json']
+            files=[work/'reference/RESULT.json',work/'candidate/out/RESULT.json',work/'candidate/OPERATOR_PUBLISHER_PRIVATE.json']
             values=[rr,cr,publisher]
             def write(values):
                 for target,value in zip(files,values):target.write_bytes(ref.json_bytes(value))

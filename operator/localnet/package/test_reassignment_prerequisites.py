@@ -1,9 +1,11 @@
 """Offline package prerequisites for passive reassignment evidence."""
 import copy
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -59,13 +61,18 @@ class ReassignmentPrerequisitesTests(unittest.TestCase):
             return {'0': {'round': 10+20*epoch, 'nonce': 5+20*epoch}}
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            resolver = Path(__file__).resolve().parents[1] / 'public_manifest_paths.py'
+            shutil.copyfile(resolver, root / resolver.name)
+            selected = {'schema': 'f3-sealed-localnet-manifest-v1',
+                        'public_path_resolver_sha256': hashlib.sha256(resolver.read_bytes()).hexdigest(),
+                        'package_root': 'package'}
             for valid in (False, True):
                 with self.subTest(valid=valid):
                     calls = []
                     roles = self.roles()
                     if not valid:
                         roles.pop()
-                    (root/'manifest.json').write_text(json.dumps({'roles':roles}))
+                    (root/'manifest.json').write_text(json.dumps(selected | {'roles': roles}))
                     with patch.object(monitor,'__file__',str(root/'monitor.py')), \
                          patch.object(monitor,'snapshot',side_effect=sample), \
                          patch.object(monitor,'listeners',return_value=1), \

@@ -14,6 +14,7 @@ from frozen_operator_manifest import verify_frozen_operator
 from native_vm_readback import readback_native_vm
 from node_build_selection import bound_selection, require_native_receipt_contract
 from public_receipts import public_receipt_bindings
+from public_manifest_paths import runtime_manifest
 from templates.monitor import selected_visibility
 
 STATIC = 'owner203-seal-only.json'
@@ -30,7 +31,16 @@ def digest(path):
 def read_record(path):
     if path.is_symlink() or not path.is_file():
         raise ValueError('missing or invalid stage record')
-    return json.loads(path.read_text())
+    record = json.loads(path.read_text())
+    if path.name == 'manifest.json':
+        expected = record.get('public_path_resolver_sha256')
+        if not isinstance(expected, str) or len(expected) != 64:
+            raise ValueError('public path resolver identity missing')
+        for relative in ('public_manifest_paths.py', 'operator/public_manifest_paths.py'):
+            if digest(path.parent / relative) != expected:
+                raise ValueError('public path resolver differs from sealed identity')
+        return runtime_manifest(record, path.parent)
+    return record
 
 
 def seal_record(assembly):

@@ -53,13 +53,20 @@ class SyntheticCapture(unittest.TestCase):
         identity = hashlib.sha256(b''.join(
             members[name]['sha256'].encode() + b'  ' + ('./' + name).encode() + b'\0'
             for name in sorted(members, key=lambda n: ('./' + n).encode()))).hexdigest()
+        resolver = Path(__file__).resolve().parent.parent / 'public_manifest_paths.py'
+        import shutil
+        shutil.copy2(resolver, self.assembly / 'public_manifest_paths.py')
+        spec = importlib.util.spec_from_file_location('a2_fixture_public_paths', resolver)
+        paths = importlib.util.module_from_spec(spec); spec.loader.exec_module(paths)
         self.manifest_sha = write(self.assembly / 'manifest.json',
-                                  {'schema': 'f3-sealed-localnet-manifest-v1',
+                                  paths.public_manifest({'schema': 'f3-sealed-localnet-manifest-v1',
                                    'scope': 'SYNTHETIC-FIXTURE', 'package_root': str(package),
                                    'members': members, 'member_count': len(members), 'roles': roles,
                                    'node': {'commit': self.node},
                                    'native_package_identity': {'sha256': identity},
-                                   'clock': {'genesis_start': 1797595200}})
+                                   'clock': {'genesis_start': 1797595200},
+                                   'public_path_resolver_sha256': hashlib.sha256(resolver.read_bytes()).hexdigest()},
+                                   self.assembly))
         write(self.assembly / 'sources.json',
               {'node': {'commit': self.node}, 'deploy': {'commit': self.deploy}})
         write(self.run / 'RESULT.json',

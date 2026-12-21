@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 HERE=Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
 def load(name,file):
     spec=importlib.util.spec_from_file_location(name,HERE/file)
     mod=importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); return mod
@@ -379,6 +380,10 @@ Round = 440
         self.assertNotIn('DRWADeploymentIdentity', (self.cfg/'config_validator.toml').read_text())
         r=run('seal-package.py',self.root,self.root); self.assertEqual(r.returncode,0,r.stderr)
         manifest=json.loads((self.root/'manifest.json').read_text())
+        from public_manifest_paths import require_public_paths
+        require_public_paths(manifest)
+        self.assertEqual(manifest['package_root'], 'package')
+        self.assertNotIn(str(Path.home()), (self.root/'manifest.json').read_text())
         records=b''.join(v['sha256'].encode()+b'  ./'+k.encode()+b'\0' for k,v in sorted(manifest['members'].items()))
         self.assertEqual(manifest['native_package_identity']['sha256'],hashlib.sha256(records).hexdigest())
         self.assertEqual(len(manifest['roles']),12)
@@ -412,6 +417,11 @@ Round = 440
         manifest=json.loads((self.root/'manifest.json').read_text())
         fixture_receipts(self.root,manifest)
         record=m.stage(self.root)
+        from public_manifest_paths import require_public_paths
+        for public_name in ('manifest.json', 'public-loader-receipt.json', 'owner203-seal-only.json'):
+            public_path = self.root / public_name
+            if public_path.is_file():
+                require_public_paths(json.loads(public_path.read_text()))
         self.assertEqual(record['public_receipts'], {
             name: hashlib.sha256((self.root/name).read_bytes()).hexdigest()
             for name in ('public-loader-receipt.json','public-output-owners.txt')})
@@ -961,7 +971,11 @@ Round = 440
         from contextlib import redirect_stdout
         from io import StringIO
         m=load('native_visibility_main','templates/monitor.py')
-        manifest={'fixture':'ordinary offline manifest'}
+        import shutil
+        resolver = HERE.parent / 'public_manifest_paths.py'
+        shutil.copy2(resolver, self.root / 'public_manifest_paths.py')
+        manifest={'fixture':'ordinary offline manifest',
+                  'public_path_resolver_sha256': hashlib.sha256(resolver.read_bytes()).hexdigest()}
         (self.root/'manifest.json').write_text(json.dumps(manifest))
         start={str(shard):{'round':1,'nonce':1} for shard in (0,1,2,4294967295)}
         intermediate={str(shard):{'round':5,'nonce':5} for shard in (0,1,2,4294967295)}

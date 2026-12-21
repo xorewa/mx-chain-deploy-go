@@ -99,7 +99,9 @@ class SegmentsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             manifest=root/'manifest.json'
-            manifest.write_text(json.dumps({'package_root':str(root/'package'),'operator_env':{}}))
+            selected={'schema':'f3-sealed-localnet-manifest-v1',
+                      'package_root':str(root/'package'),'operator_env':{}}
+            manifest.write_text(json.dumps(selected))
             work=root/'work'
             argv=['sp218_launch.py',str(manifest),hashlib.sha256(manifest.read_bytes()).hexdigest(),
                   str(work),'session','--owner-sealed','a'*64]
@@ -108,13 +110,13 @@ class SegmentsTest(unittest.TestCase):
                 launcher.main()
             self.assertFalse(work.exists())
     def test_qualified_sp213_payload_and_native_grace_description_are_pinned(self):
-        # Original reviewed blobs are from 310a006c9e3e71ca41fd6721553623ee035b3be4. role_restart.py carries the
-        # signed a570381 native-grace description and the aa1c828 admitted NativeHistory across persisted restart.
+        # Selected source pins include package-relative public path resolution in the qualified
+        # launch and restart readers. The ordinary canonical and monitor pins retain their prior bytes.
         expected = {
-            'package/lifecycle/role_restart.py': '93f780254ab973e7e65af3bb61061a26c8386c7a8d388df680e3356d9c643b61',
-            'package/lifecycle/restart_procedure.py': '02708ae55b98b3cec0bebb3b69be1b7112e10d84363eea472b2f6626e4880f5a',
+            'package/lifecycle/role_restart.py': '6e3b4d402ef4c0491e948b95d750d329434e07e8764ee756bee74d3b15e216e9',
+            'package/lifecycle/restart_procedure.py': '8da2cd25277e3caeb931e451c5f6904a89eb89a74dd0ee6624f8491c68117d4d',
             'package/lifecycle/ordinary-canonical.mjs': 'f224a65800c63f2d5988bb83de4ea29993666c22950086fa96cfabc28d487ba8',
-            'sp218_qualified_launch_startup_view.py': 'b613b0782bcba6a6144eef6d8f033341d10ee2d4ac3c757885cf1da68dd13bbb',
+            'sp218_qualified_launch_startup_view.py': '8ef4deb9bc158d31032c06c303fcbeb803f58797c2708a398febad5597d7deca',
             'package/templates/monitor.sh': '0493ebbb0bf2f641ce65ba208aa7233c8fef020674cd61d6bd0f1022cc635694',
         }
         for name, digest in expected.items():

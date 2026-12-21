@@ -15,7 +15,7 @@ import tomllib
 sys.dont_write_bytecode = True
 qualified_path = Path(__file__).with_name("sp218_qualified_launch_startup_view.py")
 if (qualified_path.is_symlink() or
-        hashlib.sha256(qualified_path.read_bytes()).hexdigest() != "b613b0782bcba6a6144eef6d8f033341d10ee2d4ac3c757885cf1da68dd13bbb"):
+        hashlib.sha256(qualified_path.read_bytes()).hexdigest() != "8ef4deb9bc158d31032c06c303fcbeb803f58797c2708a398febad5597d7deca"):
     raise SystemExit("SP2-18 qualified operator differs from the U selection")
 spec = importlib.util.spec_from_file_location("qualified_operator", qualified_path)
 base = importlib.util.module_from_spec(spec)
@@ -154,7 +154,11 @@ def main():
     raw = Path(manifest_path).read_bytes()
     if hashlib.sha256(raw).hexdigest() != digest:
         raise SystemExit("manifest digest differs")
-    man = json.loads(raw)
+    # A measurement-only record is never a sealed ordinary manifest. Refuse
+    # that class before interpreting its private, non-public path schema.
+    if json.loads(raw).get("schema") != "f3-sealed-localnet-manifest-v1":
+        raise SystemExit("SP2-18 candidate ordinary manifest differs")
+    man = base.selected_sp218_manifest(Path(manifest_path), raw)
     verify_launcher(man, Path(manifest_path))
     root = Path(man["package_root"]); env_m = man["operator_env"]
     paired = mode=="session" and len(rest)==3 and rest[-1]=="--paired-stdin"

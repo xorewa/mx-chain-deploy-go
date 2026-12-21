@@ -41,7 +41,11 @@ def load(assembly, operation, expected_manifest, mode="campaign"):
     manifest_raw = (root / "manifest.json").read_bytes()
     require(HASH.fullmatch(expected_manifest) and sha(manifest_raw) == expected_manifest,
             "selected manifest hash differs")
-    manifest = json.loads(manifest_raw)
+    resolver = root / "public_manifest_paths.py"
+    if not resolver.is_file(): resolver = Path(__file__).resolve().parent.parent / "public_manifest_paths.py"
+    spec = importlib.util.spec_from_file_location("p7_selected_public_paths", resolver)
+    paths = importlib.util.module_from_spec(spec); spec.loader.exec_module(paths)
+    manifest = paths.selected_runtime_manifest(root / "manifest.json", manifest_raw)
     verifier = Path(__file__).with_name("p7-static-review.py")
     spec = importlib.util.spec_from_file_location("p7_static_review", verifier)
     review_module = importlib.util.module_from_spec(spec)
@@ -356,7 +360,11 @@ def main(argv):
         # C-META01: never send a DRWA original before an enforced chain; refuse at the bound.
         gate_root = Path(argv[5] + ".enforcement")
         gate_root.mkdir(mode=0o700)
-        manifest = json.loads((root / "manifest.json").read_bytes())
+        resolver = root / "public_manifest_paths.py"
+        if not resolver.is_file(): resolver = Path(__file__).resolve().parent.parent / "public_manifest_paths.py"
+        spec = importlib.util.spec_from_file_location("p7_selected_public_paths", resolver)
+        paths = importlib.util.module_from_spec(spec); spec.loader.exec_module(paths)
+        manifest = paths.selected_runtime_manifest(root / "manifest.json")
         campaign_gate(manifest).await_drwa_enforcement(root, manifest, gate_root)
         submit(root, manifest_sha, packet_sha, row, argv[5])
 

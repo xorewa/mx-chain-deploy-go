@@ -4,6 +4,7 @@
 This records construction evidence. It does not admit a P7 operation.
 """
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -144,7 +145,11 @@ def review(assembly, expected_node=None):
     root = Path(assembly).resolve(strict=True)
     package = root / "package"
     manifest_file = root / "manifest.json"
-    manifest = json.loads(manifest_file.read_text())
+    resolver = root / "public_manifest_paths.py"
+    if not resolver.is_file(): resolver = Path(__file__).resolve().parent.parent / "public_manifest_paths.py"
+    spec = importlib.util.spec_from_file_location("p7_selected_public_paths", resolver)
+    paths = importlib.util.module_from_spec(spec); spec.loader.exec_module(paths)
+    manifest = paths.selected_runtime_manifest(manifest_file)
     sources = json.loads((root / "sources.json").read_text())
     members = manifest["members"]
     hidden = runtime_mount_roots(root, package, manifest, digest(manifest_file.read_bytes()))

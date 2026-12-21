@@ -32,6 +32,20 @@ def load(name, path):
     return module
 
 
+def selected_preflight_manifest(manifest_path):
+    public = json.loads(manifest_path.read_bytes())
+    resolver = manifest_path.parent / 'public_manifest_paths.py'
+    expected = public.get('public_path_resolver_sha256')
+    if expected is not None:
+        if not isinstance(expected, str) or resolver.is_symlink() or not resolver.is_file() or sha256(resolver) != expected:
+            raise ValueError('selected public path resolver differs')
+        paths = load('op05_selected_public_paths', resolver)
+        return paths.selected_runtime_manifest(manifest_path)
+    if not Path(public.get('package_root', '')).is_absolute():
+        raise ValueError('legacy package root is not absolute')
+    return public
+
+
 def walk_strict(top):
     """Every entry under `top` (not following links): os.walk raising on any directory it cannot list, where
     pathlib's rglob passes over it silently. Yields (path, lstat), each entry's own lstat, which raises when the
@@ -82,7 +96,7 @@ def evaluate(assembly, code=None):
     code = assembly if code is None else Path(code).resolve(strict=True)
     manifest_path = assembly / 'manifest.json'
     manifest_sha = sha256(manifest_path)
-    man = json.loads(manifest_path.read_text())
+    man = selected_preflight_manifest(manifest_path)
     package = Path(man['package_root'])
     before, members = tree(assembly), {n: (m['sha256'], m['bytes']) for n, m in man['members'].items()}
     out = Preconditions()

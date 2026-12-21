@@ -1325,9 +1325,33 @@ def setup_prestate_for_funding(manifest, selected, manifest_hash, funding):
     return accounts, receipt["ordinary_token_state_sha256"]
 
 
+def selected_manifest(manifest_path, raw):
+    """Resolve a public candidate against its selected manifest file."""
+    public = json.loads(raw)
+    expected = public.get("public_path_resolver_sha256")
+    if expected is None:
+        require(Path(public.get("package_root", "")).is_absolute(),
+                "legacy ordinary package root is not absolute")
+        return public
+    require(manifest_path is not None and isinstance(expected, str) and HEX64.fullmatch(expected),
+            "selected ordinary manifest path or resolver identity absent")
+    manifest_path = Path(manifest_path).resolve(strict=True)
+    resolver = manifest_path.parent / "public_manifest_paths.py"
+    require(resolver.is_file() and not resolver.is_symlink() and
+            hashlib.sha256(resolver.read_bytes()).hexdigest() == expected,
+            "selected ordinary public path resolver differs")
+    spec = importlib.util.spec_from_file_location("ordinary_selected_public_paths", resolver)
+    paths = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(paths)
+    result = paths.selected_runtime_manifest(manifest_path, raw)
+    require(Path(result["package_root"]) == manifest_path.parent / "package",
+            "selected ordinary package root differs")
+    return result
+
+
 def package_bindings(manifest_path, selected, system_address, launcher):
     raw = manifest_path.read_bytes()
-    manifest = json.loads(raw)
+    manifest = selected_manifest(manifest_path, raw)
     package = Path(manifest["package_root"])
     genesis = json.loads(sealed_member(manifest, package, "node/config/genesis.json"))
     config = tomllib.loads(sealed_member(manifest, package, "node/config/systemSmartContractsConfig.toml").decode())
@@ -2083,8 +2107,8 @@ def verify_segment_steps(selected, observed, bindings, network, wallets, restart
     return results
 
 
-def verify_segment_transcript(records, manifest_bytes, launcher, restart_record=None):
-    manifest=json.loads(manifest_bytes)
+def verify_segment_transcript(records, manifest_bytes, launcher, restart_record=None, manifest_path=None):
+    manifest=selected_manifest(manifest_path, manifest_bytes)
     selected=segment(manifest["sp218_observation_segment"])
     mh=hashlib.sha256(manifest_bytes).hexdigest()
     funding,observed,terminal=transcript_rows(records,selected,mh)
@@ -2195,7 +2219,8 @@ def verify_segment_transcript(records, manifest_bytes, launcher, restart_record=
             "setup_token_state_sha256":setup_token,"funding":funding_results,"results":results}
 
 
-def verify_segment_pair(reference, candidate, reference_manifest, candidate_manifest, launcher, reference_restart=None, candidate_restart=None):
+def verify_segment_pair(reference, candidate, reference_manifest, candidate_manifest, launcher,
+                        reference_restart=None, candidate_restart=None, reference_path=None, candidate_path=None):
     r,c=json.loads(reference_manifest),json.loads(candidate_manifest)
     require(r["schema"]=="sp218-upstream-reference-v1" and c["schema"]=="f3-sealed-localnet-manifest-v1" and
             r["node"]=={"commit":REFERENCE,"tree":"d25f0246d6904754fee4b9270c7baec495366a2d"} and
@@ -2205,19 +2230,19 @@ def verify_segment_pair(reference, candidate, reference_manifest, candidate_mani
     require(r["sp218_observation_segment"]==c["sp218_observation_segment"] and
             r["clock"]==c["clock"] and r["ordinary_runtime_sha256"]==c["ordinary_runtime_sha256"],
             "paired segment/clock/runtime differs")
-    before=verify_segment_transcript(reference,reference_manifest,launcher,reference_restart)
-    after=verify_segment_transcript(candidate,candidate_manifest,launcher,candidate_restart)
+    before=verify_segment_transcript(reference,reference_manifest,launcher,reference_restart,reference_path)
+    after=verify_segment_transcript(candidate,candidate_manifest,launcher,candidate_restart,candidate_path)
     return compare_segment_results(before, after)
 
 
-def prefix_projection(records, manifest_bytes, launcher, restart_record=None):
+def prefix_projection(records, manifest_bytes, launcher, restart_record=None, manifest_path=None):
     """Independently project the native prefix before releasing the next step.
 
     The final transcript verifier still runs on both complete arms; this
     smaller gate prevents a known paired difference from being followed by a
     second signed original in either world.
     """
-    manifest=json.loads(manifest_bytes)
+    manifest=selected_manifest(manifest_path, manifest_bytes)
     selected=segment(manifest["sp218_observation_segment"])
     mh=hashlib.sha256(manifest_bytes).hexdigest()
     funding=[r for r in records if r.get("kind")=="sp218-funding"]
@@ -2352,7 +2377,9 @@ def main():
             launcher=importlib.util.module_from_spec(spec);spec.loader.exec_module(launcher)
             records=[json.loads(line) for line in args.transcript.read_text().splitlines()]
             restart_path=args.transcript.parent/"OP05_RESTART.json"
-            result=verify_segment_transcript(records,args.manifest.read_bytes(),launcher,json.loads(restart_path.read_text()) if restart_path.is_file() else None)
+            result=verify_segment_transcript(records,args.manifest.read_bytes(),launcher,
+                                             json.loads(restart_path.read_text()) if restart_path.is_file() else None,
+                                             manifest_path=args.manifest)
             print(json.dumps({"status":"PASS","segment":result["segment"]}))
         except (ObservationFailure,KeyError,ValueError,TypeError,OSError,IndexError) as error:
             print(json.dumps({"status":"FAIL","reason":str(error)}));raise SystemExit(1) from None

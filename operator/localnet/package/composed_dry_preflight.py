@@ -10,6 +10,7 @@ preflight passes only when every precondition is evaluated and passes.
 Usage: python3 -I -B composed_dry_preflight.py ASSEMBLY OUTPUT_FILE   (exit 0 only when every precondition passes)
 """
 import json
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -115,7 +116,11 @@ def evaluate(assembly, code=None):
     code = assembly if code is None else Path(code).resolve(strict=True)
     manifest_path = assembly / 'manifest.json'
     manifest_sha = sha256(manifest_path)
-    man = json.loads(manifest_path.read_text())
+    resolver = assembly / 'public_manifest_paths.py'
+    if not resolver.is_file(): resolver = Path(__file__).resolve().parent.parent / 'public_manifest_paths.py'
+    spec = importlib.util.spec_from_file_location('composed_selected_public_paths', resolver)
+    paths = importlib.util.module_from_spec(spec); spec.loader.exec_module(paths)
+    man = paths.selected_runtime_manifest(manifest_path)
     package = Path(man['package_root'])
     before, members = tree(assembly), {n: (m['sha256'], m['bytes']) for n, m in man['members'].items()}
     out = Preconditions()

@@ -20,11 +20,10 @@ func TestPublicE05Boundaries(t *testing.T) {
 }
 
 func TestPublicE05GeneratedRoleBinding(t *testing.T) {
-	root := t.TempDir()
-	m := publicLoaderManifest{PackageRoot: root}
+	m := publicLoaderManifest{PackageRoot: "package"}
 	roles := []string{"node/config/config_validator.toml", "node/config/config_observer.toml"}
 	role := func(id, name string) publicLoaderRole {
-		return publicLoaderRole{ID: id, Argv: []string{"-config", filepath.Join(root, name), "--drwa-config", filepath.Join(root, publicE05Overlay)}}
+		return publicLoaderRole{ID: id, Argv: []string{"-config", filepath.Join(m.PackageRoot, name), "--drwa-config", filepath.Join(m.PackageRoot, publicE05Overlay)}}
 	}
 	m.Roles = []publicLoaderRole{role("validator1", roles[0]), role("validator0", roles[0]), role("observer0", roles[1])}
 	got, err := e05RoleIDs(m, roles)
@@ -111,14 +110,14 @@ func TestPublicE05PinnedNativeReceipt(t *testing.T) {
 			t.Fatal(err)
 		}
 		publicReceiptWriteMember(t, m, relative, "[ordinary invalid table\n")
-		if _, err := buildPublicE05(*m); err == nil {
+		if _, err := buildPublicE05(*m, m.PackageRoot); err == nil {
 			t.Fatal("native reader accepted incomplete ordinary input", name)
 		}
 		publicReceiptWriteMember(t, m, relative, string(prior))
 	}
 	publicReceiptWriteMember(t, m, publicE05Overlay, "DRWAEnforcementEnableEpoch = 0\n")
 	m.OverlaySHA256 = m.Members[publicE05Overlay].SHA256
-	if _, err := buildPublicE05(*m); err == nil {
+	if _, err := buildPublicE05(*m, m.PackageRoot); err == nil {
 		t.Fatal("native candidate accepted inconsistent ordinary activation")
 	}
 

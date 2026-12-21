@@ -28,7 +28,7 @@ import urllib.request
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from role_restart import (META, LinuxProcesses, PersistedStartup, ProcedureStop, RestartRefused,  # noqa: E402
                           RoleRestarter, first_node_start, flag_value, loopback_port, op05_roles,
-                          proc_exited, require_stop_floor, restart_bounds)
+                          proc_exited, require_stop_floor, restart_bounds, selected_runtime_manifest)
 
 PASS, FAIL, NOT_RUN = 'PASS', 'FAIL', 'NOT RUN'
 HASH = re.compile('[0-9a-f]{64}')
@@ -749,7 +749,7 @@ def main(argv, procedures=None, exit_mode=True, usage=None):
     manifest_path = assembly / 'manifest.json'
     if digest(manifest_path) != manifest_sha:
         raise SystemExit('manifest digest differs')
-    manifest = json.loads(manifest_path.read_text())
+    manifest = selected_runtime_manifest(manifest_path, manifest_path.read_bytes())
     if mode == 'exit':
         evidence.mkdir(mode=0o700)
         try:
