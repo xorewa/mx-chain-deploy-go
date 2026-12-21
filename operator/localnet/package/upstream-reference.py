@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -28,7 +29,7 @@ NODE = ("5123176d1fa9237e52df2680d4e8bbcdc3ceb11a", "d25f0246d6904754fee4b9270c7
 # unrelated upstream proxy head has different native API/route configuration.
 PROXY = ("77e21eb598b1d87f507ab5edc108c06d30339fd5", "53a27492011bf82ed06946b3d69ce0b2435a4bb4")
 DRIVER = "ordinary-runner-source/packages/multiversx-execution-driver"
-TOOLS = ("sp218-session.py", "sp218_restart.py", "sp218-u-setup.py", "p7-op01-runner.py", "p7-native-runner.py", "p7-campaign-runner.py", "op01-breg.py", "op01-record-common.py", "role_restart.py", "restart_procedure.py",
+TOOLS = ("sp218-session.py", "sp218_restart.py", "sp218-u-setup.py", "SP218_U_TIMING.json", "p7-op01-runner.py", "p7-native-runner.py", "p7-campaign-runner.py", "op01-breg.py", "op01-record-common.py", "role_restart.py", "restart_procedure.py",
          "ordinary-runtime.sha256", "ordinary-runtime-inventory.py",
          "ordinary-runtime-inventory.json", "ordinary-runner-node.txt", "run-ordinary.sh", "monitor.py")
 GENESIS = ("node/config/genesis.json", "node/config/nodesSetup.json",
@@ -37,6 +38,38 @@ BINARIES = {"node/node": ("node", "github.com/multiversx/mx-chain-go/cmd/node"),
             "node/termui": ("node", "github.com/multiversx/mx-chain-go/cmd/termui"),
             "seednode/seednode": ("node", "github.com/multiversx/mx-chain-go/cmd/seednode"),
             "proxy/proxy": ("proxy", "github.com/multiversx/mx-chain-proxy-go/cmd/proxy")}
+U_LIFETIME = 6000
+U_PROFILE_SHA = '46251acfc71ec25370b9130041437638dd8bb98c6ce57a89d869f39d826358d5'
+U_SCOPE_SHA = '762e9e172482f8d25b18703c1a9a8440ff64edf8383b540aa89c2f9ce8574cbe'
+
+
+def enabled_u(man):
+    return man.get('sp218_feature_mode')=='enabled' and man.get('sp218_account_mode')=='unmarked'
+
+
+def runtime_overrides(pkg, enabled):
+    if not enabled:
+        return 'export LOCALNET_MAX_SECONDS=600\n'
+    profile=pkg/'soak/runtime-seconds'
+    scope=pkg/'soak/runtime-scope'
+    return (f'export LOCALNET_MAX_SECONDS={U_LIFETIME}\nexport LOCALNET_RUNTIME_PROFILE=package-u\n'
+            f'export LOCALNET_SOAK_PROFILE_FILE={shlex.quote(str(profile))}\nexport LOCALNET_SOAK_PROFILE_SHA256={U_PROFILE_SHA}\n'
+            f'export LOCALNET_RUNTIME_SCOPE_FILE={shlex.quote(str(scope))}\nexport LOCALNET_RUNTIME_SCOPE_SHA256={U_SCOPE_SHA}\n')
+
+
+def verify_u_profile(root, man):
+    enabled=enabled_u(man)
+    require((root/'local-overrides.sh').read_text()==runtime_overrides(root,enabled),
+            'selected U runtime overrides differ')
+    profile=root/'soak/runtime-seconds'
+    scope=root/'soak/runtime-scope'
+    require((profile.is_file() and not profile.is_symlink() and profile.read_bytes()==b'6000\n' and
+             man['members'].get('soak/runtime-seconds')==record(profile) and
+             scope.is_file() and not scope.is_symlink() and scope.read_bytes()==b'package-u\n' and
+             man['members'].get('soak/runtime-scope')==record(scope)) if enabled else
+            not profile.exists() and not scope.exists() and
+            'soak/runtime-seconds' not in man['members'] and 'soak/runtime-scope' not in man['members'],
+            'selected U lifetime or scope member differs')
 
 
 def require(ok, message):
@@ -472,7 +505,7 @@ def verify_native(assembly, man, node, proxy):
             "node/config/enableEpochs.toml","node/config/enableRounds.toml","node/config/p2p.toml",
             "node/config/gasSchedules/gasScheduleV9.toml","native-vm/manifest.json","local-overrides.sh"} <= set(actual),
             "required native reference members missing")
-    require((root/"local-overrides.sh").read_text()=="export LOCALNET_MAX_SECONDS=600\n","native runtime cap differs")
+    verify_u_profile(root,man)
     native_members_only(root,actual)
     require(len(man["roles"])==12 and {r["id"] for r in man["roles"]}==
             {f"{kind}{i}" for kind,n in (("observer",4),("validator",8)) for i in range(n)},
@@ -515,6 +548,15 @@ def verify_candidate(assembly,man):
             "candidate ordinary manifest differs")
     actual={str(p.relative_to(root)):record(p) for p in root.rglob("*") if p.is_file() or p.is_symlink()}
     require(actual==man["members"] and len(actual)==man["member_count"],"candidate package member differs")
+    if enabled_u(man):
+        require(actual.get('soak/runtime-seconds')=={'sha256':U_PROFILE_SHA,'bytes':5} and
+                actual.get('soak/runtime-scope')=={'sha256':U_SCOPE_SHA,'bytes':10} and
+                b'export LOCALNET_MAX_SECONDS=6000\n' in (root/'local-overrides.sh').read_bytes(),
+                'candidate U lifetime member differs')
+    else:
+        require('soak/runtime-seconds' not in actual and 'soak/runtime-scope' not in actual and
+                b'export LOCALNET_MAX_SECONDS=600\n' in (root/'local-overrides.sh').read_bytes(),
+                'ordinary lifetime member differs')
     donor=man.get("sp218_donor_public")
     require(isinstance(donor,dict) and donor.get("sha256")==digest(assembly/"sp218-donor-public.json") and
             donor.get("record")==json.loads((assembly/"sp218-donor-public.json").read_text()) and
@@ -561,7 +603,11 @@ def seal(assembly,candidate,node,proxy):
     for repo,lock,name in ((node,NODE,"node"),(proxy,PROXY,"proxy")):
         build_native(repo,lock,name,pkg)
     for rel in ("seednode/logs","proxy/logs"): (pkg/rel).mkdir()
-    (pkg/"local-overrides.sh").write_text("export LOCALNET_MAX_SECONDS=600\n")
+    if enabled_u(cand):
+        profile=pkg/'soak/runtime-seconds';profile.parent.mkdir()
+        profile.write_text('6000\n')
+        (pkg/'soak/runtime-scope').write_text('package-u\n')
+    (pkg/"local-overrides.sh").write_text(runtime_overrides(pkg,enabled_u(cand)))
     (assembly/"operator").mkdir()
     for rel in TOOLS:
         shutil.copyfile(candidate/rel,assembly/rel)
@@ -633,7 +679,8 @@ def inner(assembly, sha, work, admission, node, proxy):
     processes=[];entries=[];start=time.monotonic();started_unix=time.time();runtime_roles={}
     def run(argv,cwd,name):
         with (work/(name+".log")).open("xb") as log:
-            p=subprocess.Popen(["/usr/bin/timeout","--signal=INT","--kill-after=5s","600s",*argv],
+            p=subprocess.Popen(["/usr/bin/timeout","--signal=INT","--kill-after=5s",
+                                f'{U_LIFETIME if enabled_u(man) else 600}s',*argv],
                                cwd=cwd,stdin=subprocess.DEVNULL,stdout=log,stderr=log)
         processes.append(p);entries.append((p,argv,cwd))
     try:
@@ -670,11 +717,10 @@ def inner(assembly, sha, work, admission, node, proxy):
             runtime_roles[rid]={"pid":found[0]["pid"],"argv":found[0]["argv"],"cwd":found[0]["cwd"],
                 "binary_sha256":digest(root/"node/node"),"config_sha256":digest(Path(argv[argv.index("-config")+1]))}
         subprocess.run([sys.executable,"-I","-B",str(assembly/"sp218-session.py"),"sp218",str(assembly),sha,str(work/"sp218")],
-                       timeout=min(540 if man.get('sp218_feature_mode')=='enabled' and
-                                   man.get('sp218_account_mode')=='unmarked' else 338,
-                                   540-(time.monotonic()-start)),check=True)
+                       timeout=min(U_LIFETIME-60 if enabled_u(man) else 338,
+                                   (U_LIFETIME if enabled_u(man) else 600)-60-(time.monotonic()-start)),check=True)
     finally:
-        clean=stop_native_wrappers(entries,start)
+        clean=stop_native_wrappers(entries,start,U_LIFETIME if enabled_u(man) else 600)
     require(clean and all(p.returncode==0 for p in processes),"native shutdown not clean")
     (work/"RESULT.json").write_bytes(json_bytes({"schema":"sp218-native-result-v1","manifest_sha256":sha,
         "mode":"upstream","interfaces":["lo"],"started_unix":started_unix,"roles":runtime_roles,
@@ -976,7 +1022,7 @@ def pair(reference,candidate,r_admit,c_admit,node,proxy,work):
                 p=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=log,stderr=log)
             procs.append(p);p.stdin.write(private);p.stdin.close()
         del private
-        deadline=time.monotonic()+610
+        deadline=time.monotonic()+(U_LIFETIME-60 if enabled_u(c) else 610)
         run_probe_barrier(work,rsha,csha,procs,deadline)
         if c.get('sp218_feature_mode')=='enabled' and c.get('sp218_account_mode')=='unmarked':
             run_setup_barrier(work,rsha,csha,procs,deadline)
@@ -996,7 +1042,7 @@ def verify_runtime_pair(r,c,rsha,work):
     native=json.loads((work/"reference/RESULT.json").read_text())
     require(native["schema"]=="sp218-native-result-v1" and native["manifest_sha256"]==rsha and
             native["mode"]=="upstream" and native["interfaces"]==["lo"] and
-            native["exits"]==[0]*14 and 0<native["elapsed_seconds"]<=600 and
+            native["exits"]==[0]*14 and 0<native["elapsed_seconds"]<=(U_LIFETIME if enabled_u(r) else 600) and
             r["clock"]["operator_window"][0]<=native["started_unix"]<=r["clock"]["operator_window"][1],
             "actual native result/window/exit differs")
     require(set(native["roles"])=={x["id"] for x in r["roles"]},"native runtime role roster differs")

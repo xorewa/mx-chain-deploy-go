@@ -1,6 +1,7 @@
 {
   "branch": "drwa/sp2/sp2-81c",
-  "commit": "095c1e2cf16ea12fc1e31e754fa35ed22ec96d04",
+  "commit": "4e0fe8b7f5695ee4317fe4ee2269ef9bac39de14",
   "repository": "https://github.com/xorewa/mx-chain-go",
-  "status": "signed single-commit Round 55 Node; pushed to drwa/sp2/sp2-81c"
+  "status": "signed published R57 Node squash; exact selected source",
+  "tree": "735d22b2d4c90b731205275b4157c42e6d15f256"
 }

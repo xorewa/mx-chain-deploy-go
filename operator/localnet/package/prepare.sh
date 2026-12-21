@@ -23,6 +23,11 @@ p7_op01_selection_pin=${DRWA_P7_OP01_SELECTION_SHA256:-}
 p7_procedures=${DRWA_P7_PROCEDURES_TAR:-}
 p7_procedures_pin=${DRWA_P7_PROCEDURES_SHA256:-}
 p7_op01_four_step=${DRWA_P7_OP01_FOUR_STEP:-0}
+y01_soak=${DRWA_Y01_SOAK:-0}
+case "$y01_soak" in 0|1) ;; *) echo 'invalid Y01 soak selector' >&2; exit 2;; esac
+if [[ "$y01_soak" == 1 && "$mode" != ordinary ]]; then
+ echo 'Y01 soak requires its separate ordinary-mode assembly' >&2; exit 2
+fi
 p7_op01_four_step_input=${DRWA_P7_OP01_FOUR_STEP_INPUT:-}
 p7_op01_four_step_pin=${DRWA_P7_OP01_FOUR_STEP_SHA256:-}
 p7_f5_builder_repo=${DRWA_P7_F5_BUILDER_REPO:-}
@@ -40,9 +45,10 @@ p7_op01_proofs=${DRWA_P7_OP01_PROOFS_INPUT:-}
 p7_op01_proofs_pin=${DRWA_P7_OP01_PROOFS_SHA256:-}
 p7_op01_expected_node=${DRWA_P7_OP01_EXPECTED_NODE_COMMIT:-}
 p7_op01_genesis_start=${DRWA_P7_OP01_GENESIS_START:-}
-# The reviewed A1 input and the OP01 R9 package are on the signed Round 55 Node (drwa/sp2/sp2-81c); any other
-# Node is refused. The Round 49 selection stays in history (R8 evidence).
+# The A1 credit selection records the reviewed Round 55 source. The runtime Node
+# is the separately signed exact node-pin.json commit/tree; both identities are checked.
 a1_recorded_node=095c1e2cf16ea12fc1e31e754fa35ed22ec96d04
+a1_recorded_selection_sha=c358cd067f999b755788c67d5d014f42df19bdef3da74b726bd963f0016bf599
 p7_go_bin=${DRWA_P7_GO_BIN:-}
 op01_selected_g6_sha=b94947e31e64bc753360eac3ba7cd63fe991a229f7b232331bed5df6606ca908
 op01_selected_profile_sha=cb7056bf4d5a61248cd548176f478c659ff31dec825d1a2a076c38c1bfc9b69c
@@ -51,6 +57,9 @@ op01_f5_public_sha=9524eda9abf03fd67d5013d223d8332140a8bfd4c483e95dcf76428de3acb
 op01_f5_seal_sha=cea4bf4c38c39d501714d478fbaf87c3a524ee643e2fd7edac1d8df1d6e6cbe2
 op01_f5_selection_sha=9320500a59c9f9a83f7ef62f5ac529cdeb410616ccd6713a9442677389ae38dd
 case "$p7_op01_four_step" in 0|1) ;; *) echo 'invalid OP01 four-step selector' >&2; exit 2;; esac
+if [[ "$y01_soak" == 1 && "$p7_op01_four_step" != 1 ]]; then
+ echo 'Y01 soak requires the four-step OP01 proof assembly' >&2; exit 2
+fi
 if [[ "$p7_op01_four_step" == 1 ]]; then
  [[ "$selected_pin" == "$op01_selected_profile_sha" && -f "$selected_input" && ! -L "$selected_input" &&
     "$(sha256sum "$selected_input" | cut -d' ' -f1)" == "$op01_selected_profile_sha" &&
@@ -69,9 +78,10 @@ if [[ "$p7_op01_four_step" == 1 ]]; then
   echo 'OP01 requires the exact sealed F5 material and admitted selection' >&2; exit 2; }
  [[ "$p7_runner" == 1 && -n "$p7_procedures" && -n "$p7_f5_builder_repo" && -d "$p7_f5_builder_repo/.git" ]] || {
   echo 'OP01 requires the selected signed F5 builder' >&2; exit 2; }
- [[ "$p7_op01_expected_node" == "$a1_recorded_node" &&
+ [[ "$p7_op01_expected_node" == "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["commit"])' "$here/node-pin.json")" &&
+    "$(sha256sum "$here/A1_GENESIS_CREDITS.json" | cut -d' ' -f1)" == "$a1_recorded_selection_sha" &&
     "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["node_commit"])' "$here/A1_GENESIS_CREDITS.json")" == "$a1_recorded_node" ]] || {
-  echo 'OP01 requires its recorded Round 55 A1 node source' >&2; exit 2; }
+  echo 'OP01 selected Node or reviewed A1 provenance differs' >&2; exit 2; }
  [[ -f "$p7_go_bin" && ! -L "$p7_go_bin" &&
     "$(sha256sum "$p7_go_bin" | cut -d' ' -f1)" == 95499375c24b610cdc9e3684cec920174ec4c4f3f66d35b4332107f0f7d3d27d ]] || {
   echo 'OP01 requires the selected Go toolchain binary' >&2; exit 2; }
@@ -201,11 +211,14 @@ proxy_commit=$4; material_commit=$6
 for commit in "$proxy_commit" "$material_commit"; do [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; done
 test -z "$(git -C "$deploy" status --porcelain)"
 node_commit=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["commit"])' "$here/node-pin.json")
+node_tree=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tree"])' "$here/node-pin.json")
+[[ "$(git -C "$node_repo" rev-parse "$node_commit^{tree}")" == "$node_tree" ]] || {
+ echo 'selected Node tree differs' >&2; exit 2; }
 deploy_commit=$(git -C "$deploy" rev-parse HEAD)
 if [[ "$p7_op01_four_step" == 1 ]]; then
  [[ "$node_commit" == "$p7_op01_expected_node" &&
     "$(git -C "$node_repo" show -s --format=%G? "$node_commit")" == G ]] || {
-  echo 'OP01 exact signed Round 55 node pin differs' >&2; exit 2; }
+  echo 'OP01 exact signed selected node pin differs' >&2; exit 2; }
 fi
 source "$here/env.sh"
 destination=$(realpath -m "$1")
@@ -334,10 +347,18 @@ if [[ "$p7_runner" == 1 ]]; then
   PYTHONDONTWRITEBYTECODE=1 python3 "$here/op01-check-procedures.py" "$pkg"
  fi
 fi
-if [[ "$mode" == --d16-qualification ]]; then
+if [[ "${DRWA_SP218_FEATURE_MODE:-}" == enabled && "${DRWA_SP218_ACCOUNT_MODE:-}" == unmarked && -n "${DRWA_SP218_SEGMENT:-}" ]]; then
+ PYTHONDONTWRITEBYTECODE=1 python3 "$here/write-overrides.py" "$a" --sp218-u-enabled
+elif [[ "$mode" == --d16-qualification ]]; then
  PYTHONDONTWRITEBYTECODE=1 python3 "$here/write-overrides.py" "$a" --d16-qualification
+elif [[ "$y01_soak" == 1 ]]; then
+ PYTHONDONTWRITEBYTECODE=1 python3 "$here/write-overrides.py" "$a" --y01-soak
 else
- PYTHONDONTWRITEBYTECODE=1 python3 "$here/write-overrides.py" "$a"
+ if [[ "$p7_op01_four_step" == 1 ]]; then
+  PYTHONDONTWRITEBYTECODE=1 python3 "$here/write-overrides.py" "$a" --op01-timing
+ else
+  PYTHONDONTWRITEBYTECODE=1 python3 "$here/write-overrides.py" "$a"
+ fi
 fi
 export LOCAL_OVERRIDES="$pkg/local-overrides.sh"
 bash "$a/pinned/node-source/scripts/testnet/config.sh" >"$a/config-generation.log" 2>&1
@@ -417,6 +438,9 @@ if [[ "$p7_op01_four_step" == 1 ]]; then
   "$cfg/drwa.toml" "$cfg/drwa-synthetic-inputs.json"
  PYTHONDONTWRITEBYTECODE=1 python3 "$here/a1-genesis-credits.py" \
   "$pkg" "$pkg/p7/op01-f5-public-manifest.json" "$pkg/p7/a1-genesis-credits.json"
+ if [[ "$y01_soak" == 1 ]]; then
+  PYTHONDONTWRITEBYTECODE=1 python3 "$here/y01_soak_funding.py" "$pkg"
+ fi
 elif [[ -n "$selected_pin" ]]; then
  "$pkg/synthetic-material-tool" prepare "$pkg" --sp218-restart "--selected-inputs-sha256=$selected_pin"
 else

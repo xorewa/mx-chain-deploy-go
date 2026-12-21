@@ -15,8 +15,8 @@ import tomllib
 sys.dont_write_bytecode = True
 qualified_path = Path(__file__).with_name("sp218_qualified_launch_startup_view.py")
 if (qualified_path.is_symlink() or
-        hashlib.sha256(qualified_path.read_bytes()).hexdigest() != "8c66a0f14f9daebee2b93dd35fa7b5cf143ae3a3bd957cfd9d6ea30856fe050a"):
-    raise SystemExit("SP2-18 qualified operator differs from 310a006c9e")
+        hashlib.sha256(qualified_path.read_bytes()).hexdigest() != "b613b0782bcba6a6144eef6d8f033341d10ee2d4ac3c757885cf1da68dd13bbb"):
+    raise SystemExit("SP2-18 qualified operator differs from the U selection")
 spec = importlib.util.spec_from_file_location("qualified_operator", qualified_path)
 base = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(base)
@@ -88,17 +88,25 @@ def sp213_step(name, man, manifest_path, digest, out, python):
     if name != "sp218":
         raise SystemExit("SP2-18 phase differs")
     entry = "sp218-session.py"
-    for member in (entry, "role_restart.py", "restart_procedure.py", "sp218_restart.py", "sp218-u-setup.py", "p7-op01-runner.py", "p7-native-runner.py", "p7-campaign-runner.py", "op01-breg.py", "op01-record-common.py"):
+    for member in (entry, "role_restart.py", "restart_procedure.py", "sp218_restart.py", "sp218-u-setup.py", "SP218_U_TIMING.json", "p7-op01-runner.py", "p7-native-runner.py", "p7-campaign-runner.py", "op01-breg.py", "op01-record-common.py"):
         if lines.get(member) != hashlib.sha256((assembly / member).read_bytes()).hexdigest():
             raise SystemExit("SP2-18 refused: " + member + " is not the sealed copy")
     limit = native_runtime_seconds(man["operator_env"]["LOCAL_OVERRIDES"])
+    enabled=(man.get('sp218_feature_mode')=='enabled' and man.get('sp218_account_mode')=='unmarked')
+    if limit != (6000 if enabled else 600) or (enabled and
+            man['members'].get('soak/runtime-seconds') !=
+            {'sha256':'46251acfc71ec25370b9130041437638dd8bb98c6ce57a89d869f39d826358d5','bytes':5}) or (enabled and
+            man['members'].get('soak/runtime-scope') !=
+            {'sha256':'762e9e172482f8d25b18703c1a9a8440ff64edf8383b540aa89c2f9ce8574cbe','bytes':10}) or (not enabled and
+            ('soak/runtime-seconds' in man.get('members', {}) or
+             'soak/runtime-scope' in man.get('members', {}))):
+        raise SystemExit('SP2-18 sealed lifetime selection differs')
     return {"name": name, "argv": [python, "-I", "-B", str(assembly / entry), name, str(assembly),
                                    digest, str(out / name)], "cwd": str(assembly),
             # Enabled U runs B registration before the ordinary segment.
             # Keep the manifest's 338s ordinary cap in sp218-session, while
             # this outer step preserves the native 60s stop reserve.
-            "timeout": min(limit-60,540) if man.get("sp218_feature_mode")=="enabled" and
-                        man.get("sp218_account_mode")=="unmarked" else min(limit,338)}
+            "timeout": limit-60 if enabled else min(limit,338)}
 
 
 def paired_receipt_guard(manifest_path, manifest_sha256, work):

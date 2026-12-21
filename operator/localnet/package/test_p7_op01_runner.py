@@ -157,7 +157,7 @@ class FixtureIO:
     enforcement_observers = {"observerE": 0}
 
     def enforcement_requirement(self, manifest):
-        return {"enforcement_epoch": 2, "rounds": 3, "bound_seconds": 30, "poll_seconds": 0,
+        return {"enforcement_epoch": 2, "rounds": 3, "missed_round_allowance": 0, "bound_seconds": 30, "poll_seconds": 0,
                 "observers": dict(self.enforcement_observers)}
 
     def enforced_chain(self, role, path):
@@ -447,7 +447,7 @@ class FourStepFixtureTest(unittest.TestCase):
                 ("epoch 0 legacy (R8)", chain(0, v3=False), False),
                 ("enforcement epoch without V3 headers", chain(2, v3=False), False),
                 ("metachain still before enforcement", chain(2, meta_epoch=1), False),
-                ("a missed round inside the window", chain(2, gap=1), False),
+                ("a missed round inside the window (fixture allowance 0)", chain(2, gap=1), False),
                 ("too few committed blocks", chain(2, final=2), False),
                 ("enforced and consecutive", chain(2), True)):
             for entry in (runner.preflight_before_sign, runner.execute):
@@ -466,7 +466,7 @@ class FourStepFixtureTest(unittest.TestCase):
                         entry(packet, {}, io, out)
                         self.assertEqual(len(io.signed), 0 if entry is runner.preflight_before_sign else 4)
                         record = json.loads((out / "ENFORCEMENT.json").read_text())
-                        self.assertEqual(record["status"], "ENFORCED; CONSECUTIVE ROUNDS COMMITTED")
+                        self.assertEqual(record["status"], "ENFORCED; COMMITTED V3 BLOCKS WITHIN THE MISSED-ROUND ALLOWANCE")
                         self.assertEqual(sorted(row["shard"] for row in record["observed"]), [0, 4294967295])
                     else:
                         with self.assertRaisesRegex(ValueError, "DRWA enforcement not observed within the sealed bound"):
@@ -510,7 +510,7 @@ class FourStepFixtureTest(unittest.TestCase):
             ("C6 round not an integer", at("gate-a", "top", lambda b: dict(b, round=None))),
             ("C7/C9 base without lastExecutionResult", at("gate-a", "base", without("lastExecutionResult"))),
             ("C8 top without lastExecutionResult", at("gate-b", "top", without("lastExecutionResult"))),
-            ("C10 a missed round", at("gate-a", "top", lambda b: dict(b, round=b["round"] + 1))),
+            ("C10 a missed round beyond the allowance (0 here)", at("gate-a", "top", lambda b: dict(b, round=b["round"] + 1))),
             ("C13 first observer unready, last ready", at("gate-a", "top", lambda b: dict(b, epoch=E - 1))),
         )
 
@@ -520,7 +520,7 @@ class FourStepFixtureTest(unittest.TestCase):
                 self.blocks, self.final, self.status, self.reads = blocks, final, status, []
 
             def enforcement_requirement(self, manifest):
-                return {"enforcement_epoch": E, "rounds": N, "bound_seconds": 5, "poll_seconds": 1,
+                return {"enforcement_epoch": E, "rounds": N, "missed_round_allowance": 0, "bound_seconds": 5, "poll_seconds": 1,
                         "observers": dict(observers)}
 
             def genesis_preflight(self, manifest, selected):
@@ -571,7 +571,7 @@ class FourStepFixtureTest(unittest.TestCase):
                 out = provisioned(Path(temp) / "op01")
                 runner.preflight_before_sign(dict(plan(), binding_schema="op01-native-keys-v1"), {}, io, out)
                 self.assertEqual(json.loads((out / "ENFORCEMENT.json").read_text())["status"],
-                                 "ENFORCED; CONSECUTIVE ROUNDS COMMITTED")
+                                 "ENFORCED; COMMITTED V3 BLOCKS WITHIN THE MISSED-ROUND ALLOWANCE")
 
     def test_enforcement_requirement_comes_from_the_sealed_package_configuration(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -593,6 +593,7 @@ class FourStepFixtureTest(unittest.TestCase):
             selected = runner.enforcement_requirement(Path(temp), manifest)
             # 200 = max(200, 2 x 100 rounds of epoch 2); bound = 2 x (2 x 15 x 4 s + 200 x 0.6 s) + 120 s.
             self.assertEqual(selected["rounds"], 200)
+            self.assertEqual(selected["missed_round_allowance"], 17)
             self.assertEqual(selected["enforcement_epoch"], 2)
             self.assertEqual(selected["bound_seconds"], 600)
             self.assertEqual(selected["observers"], {"observer0": 0, "observer1": 1, "observer2": 2,
@@ -1108,6 +1109,22 @@ class FourStepFixtureTest(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in io.journal.iterdir()),
                              ["01A.json", "01B.json", "01C.json", "01D.json"])
 
+    def test_soak_signed_gate_refuses_before_inherited_journal_and_send(self):
+        class Gated(FixtureIO):
+            def guard_signed_original(self, row, signed, tx_hash):
+                self.gated = row['id']
+                raise ValueError('verified soak frame absent')
+
+        io = Gated()
+        with tempfile.TemporaryDirectory() as temp:
+            out = provisioned(Path(temp) / 'STEP-01')
+            with self.assertRaisesRegex(ValueError, 'verified soak frame absent'):
+                runner.execute(plan(), {}, io, out)
+            self.assertEqual(io.gated, '01A')
+            self.assertEqual(len(io.signed), 1)
+            self.assertFalse(io.posted)
+            self.assertEqual(list((Path(temp) / 'p7-op01-attempts').iterdir()), [])
+
     def test_four_step_dry_run(self):
         packet = plan()
         runner.validate_plan(packet)
@@ -1142,6 +1159,193 @@ class FourStepFixtureTest(unittest.TestCase):
             self.assertEqual(abort["status"], "STOP; NO RETRY")
             self.assertTrue((out / "01B-issuer-admission" / "CAPTURE.json").is_file())
             self.assertFalse((out / "01C-bootstrap-intent").exists())
+
+
+class EnforcementGateObserverErrorsAndAllowanceTest(unittest.TestCase):
+    """C-OP01 R9 rehearsal follow-up (18 Dec): G-1, an observer HTTP error is 'not enforced in this sample';
+    G-2, N committed V3 blocks of epochs >= E with an explicit missed-round allowance."""
+    E, N, A = 2, 10, 3
+    OBSERVERS = {"gate-a": 0, "gate-b": 4294967295}
+    REHEARSAL_500 = b'{"data":null,"error":"getting block failed: block not found","code":"internal_issue"}'
+
+    class Chain:
+        def __init__(self, owner, missed=0, epochs=None, fault=None, final=40):
+            self.owner, self.missed, self.final = owner, missed, final
+            self.epochs = epochs or (lambda role, nonce: owner.E)
+            self.fault, self.samples, self.reads = fault, {}, []
+
+        def enforcement_requirement(self, manifest):
+            return {"enforcement_epoch": self.owner.E, "rounds": self.owner.N,
+                    "missed_round_allowance": self.owner.A, "bound_seconds": 20, "poll_seconds": 1,
+                    "observers": dict(self.owner.OBSERVERS)}
+
+        def observe(self, manifest, role, path):
+            self.reads.append((role, path))
+            if path == "/network/status":
+                self.samples[role] = self.samples.get(role, 0) + 1
+            if self.fault is not None:
+                exc = self.fault(role, self.samples[role], path)
+                if exc is not None:
+                    raise exc
+            if path == "/network/status":
+                return {"status": {"erd_highest_final_nonce": self.final}}
+            nonce = int(path.split("/block/by-nonce/", 1)[1].split("?", 1)[0])
+            return {"block": {"nonce": nonce, "shard": self.owner.OBSERVERS[role], "epoch": self.epochs(role, nonce),
+                              "round": nonce + 5 + (self.missed if nonce == self.final else 0),
+                              "lastExecutionResult": {"headerNonce": nonce - 1}}}
+
+    def http_500(self, path):
+        return urllib.error.HTTPError("http://127.0.0.1:10003" + path, 500, "Internal Server Error", {},
+                                      bytes_io.BytesIO(self.REHEARSAL_500))
+
+    def wait(self, io):
+        clock = [0.0]
+
+        def sleep(seconds):
+            clock[0] += seconds
+            if clock[0] > 1000:
+                raise AssertionError("the bounded wait did not stop at its bound")
+
+        with tempfile.TemporaryDirectory() as temp, \
+                mock.patch.object(runner.time, "sleep", side_effect=sleep), \
+                mock.patch.object(runner.time, "monotonic", side_effect=lambda: clock[0]):
+            root = Path(temp) / "gate"
+            root.mkdir()
+            try:
+                runner.await_enforcement(io, {}, root)
+                error = None
+            except ValueError as exc:
+                error = str(exc)
+            record = json.loads((root / "ENFORCEMENT.json").read_text()) if (root / "ENFORCEMENT.json").exists() else None
+            return error, record
+
+    def test_g1_a_transient_observer_error_then_success_proceeds(self):
+        faults = {
+            "HTTP 500 (the rehearsal's block-not-found body)": lambda path: self.http_500(path),
+            "connection refused": lambda path: urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")),
+            "read timeout": lambda path: TimeoutError("timed out"),
+        }
+        for label, make in faults.items():
+            for failing_path in ("/network/status", "/block/by-nonce/"):
+                with self.subTest(fault=label, read=failing_path):
+                    io = self.Chain(self, fault=lambda role, sample, path: (
+                        make(path) if role == "gate-b" and sample == 1 and path.startswith(failing_path) else None))
+                    error, record = self.wait(io)
+                    self.assertIsNone(error)
+                    self.assertEqual(record["status"], "ENFORCED; COMMITTED V3 BLOCKS WITHIN THE MISSED-ROUND ALLOWANCE")
+                    self.assertEqual(record["samples"], 2)
+                    self.assertEqual(record["observer_errors"]["gate-b"]["failed_samples"], 1)
+                    self.assertEqual(record["observer_errors"]["gate-b"]["trailing_failed_samples"], 0)
+
+    def test_g1_errors_through_to_the_bound_refuse_and_name_the_observer(self):
+        io = self.Chain(self, fault=lambda role, sample, path: self.http_500(path) if role == "gate-b" else None)
+        error, record = self.wait(io)
+        self.assertRegex(error, r"DRWA enforcement not observed within the sealed bound; observer gate-b failed on "
+                                r"the last 20 of 20 samples \(HTTP 500: .*getting block failed: block not found.*\); "
+                                r"nothing signed$")
+        self.assertEqual(record["status"], "NOT ENFORCED WITHIN BOUND; NOTHING SIGNED")
+        self.assertEqual(record["observer_errors"]["gate-b"]["trailing_failed_samples"], 20)
+        row = [row for row in record["observed"] if row["role"] == "gate-b"][0]
+        self.assertFalse(row["enforced"])
+        self.assertIn("block not found", row["error"])
+        # The other observer was enforced on every sample; the error alone kept the gate shut.
+        self.assertTrue([row for row in record["observed"] if row["role"] == "gate-a"][0]["enforced"])
+        with self.subTest("an observer that recovers before the bound is not named as persistent"):
+            io = self.Chain(self, epochs=lambda role, nonce: self.E - 1,
+                            fault=lambda role, sample, path: self.http_500(path) if sample < 5 else None)
+            error, record = self.wait(io)
+            self.assertEqual(error, "DRWA enforcement not observed within the sealed bound; nothing signed")
+            self.assertEqual(record["observer_errors"]["gate-a"],
+                             {"failed_samples": 4, "trailing_failed_samples": 0,
+                              "last_error": record["observer_errors"]["gate-a"]["last_error"]})
+
+    def test_g1_a_non_http_observer_fault_is_still_fatal_at_once(self):
+        def fault(role, sample, path):
+            return ValueError("native observer refused " + role + path) if role == "gate-b" else None
+        io = self.Chain(self, fault=fault)
+        error, record = self.wait(io)
+        self.assertEqual(error, "native observer refused gate-b/network/status")
+        self.assertEqual(io.samples["gate-b"], 1)
+        self.assertIsNone(record)
+
+    def test_g2_missed_rounds_up_to_the_allowance_proceed(self):
+        for missed in (0, 1, self.A):
+            with self.subTest(missed=missed):
+                error, record = self.wait(self.Chain(self, missed=missed))
+                self.assertIsNone(error)
+                self.assertEqual(record["committed_blocks"], self.N)
+                self.assertEqual(record["missed_round_allowance"], self.A)
+                self.assertEqual({row["missed_rounds"] for row in record["observed"]}, {missed})
+
+    def test_g2_a_gap_longer_than_the_allowance_refuses(self):
+        error, record = self.wait(self.Chain(self, missed=self.A + 1))
+        self.assertEqual(error, "DRWA enforcement not observed within the sealed bound; nothing signed")
+        self.assertEqual(record["status"], "NOT ENFORCED WITHIN BOUND; NOTHING SIGNED")
+        for row in record["observed"]:
+            self.assertFalse(row["enforced"])
+            self.assertEqual(row["reason"], f"{self.A + 1} missed rounds in the window exceed the allowance {self.A}")
+
+    def test_g2_a_window_before_epoch_e_refuses(self):
+        cases = {
+            "the whole window before epoch E": lambda role, nonce: self.E - 1,
+            "the window starting before epoch E": lambda role, nonce: self.E if nonce > 40 - self.N else self.E - 1,
+        }
+        for label, epochs in cases.items():
+            with self.subTest(label):
+                error, record = self.wait(self.Chain(self, epochs=epochs))
+                self.assertEqual(error, "DRWA enforcement not observed within the sealed bound; nothing signed")
+                self.assertTrue(all(not row["enforced"] for row in record["observed"]))
+
+    def test_g2_the_rehearsal_record_replays_without_abort_and_is_held_only_by_its_length(self):
+        """The 18 Dec rehearsal's 505 gate exchanges, in order (testdata/op01-r9h). The runner then aborted on the
+        last one (metachain observer HTTP 500 at its epoch-4 start). Replayed against the sealed rehearsal
+        requirement (E 2, N 200), the gate keeps waiting through that error; every sample is held only because
+        the window still starts before the first V3 block of epoch 2 (the run ended at round 240), never by the
+        missed-round allowance."""
+        fixture = json.loads((MODULE.parent / "testdata/op01-r9h/enforcement-gate-exchanges.json").read_text())
+        exchanges = fixture["exchanges"]
+        samples = sum(1 for role, path, *_ in exchanges if role == "observer0" and path == "/network/status")
+        allowance = runner.ENFORCEMENT_MISSED_ROUND_ALLOWANCE
+        test = self
+
+        class Replay:
+            position = 0
+
+            def enforcement_requirement(self, manifest):
+                return {"enforcement_epoch": 2, "rounds": 200, "missed_round_allowance": allowance,
+                        "bound_seconds": samples, "poll_seconds": 1,
+                        "observers": {"observer0": 0, "observer1": 1, "observer2": 2, "observer3": 4294967295}}
+
+            def observe(self, manifest, role, path):
+                expected_role, expected_path, status, body = exchanges[self.position]
+                self.position += 1
+                test.assertEqual((role, path), (expected_role, expected_path))
+                if status != 200:
+                    raise urllib.error.HTTPError("http://127.0.0.1" + path, status, "", {},
+                                                 bytes_io.BytesIO(json.dumps(body, separators=(",", ":")).encode()))
+                return body
+
+        replay = Replay()
+        error, record = self.wait(replay)
+        self.assertEqual(replay.position, len(exchanges))
+        self.assertEqual(record["samples"], samples)
+        self.assertRegex(error, r"^DRWA enforcement not observed within the sealed bound; observer observer3 failed "
+                                r"on the last 1 of \d+ samples \(HTTP 500: .*block not found.*\); nothing signed$")
+        rows = {row["role"]: row for row in record["observed"]}
+        self.assertIn("block not found", rows["observer3"]["error"])
+        for role in ("observer0", "observer1", "observer2"):
+            self.assertEqual(rows[role]["reason"], "the window starts before an enforced V3 block of epoch >= 2")
+            self.assertEqual(rows[role]["base"]["epoch"], 1)
+            self.assertFalse(rows[role]["base"]["v3"])
+        # Every window the rehearsal showed (top and base both read) is within the allowance.
+        blocks = {}
+        for role, path, status, body in exchanges:
+            if status == 200 and "block" in body:
+                blocks.setdefault(role, []).append(body["block"])
+        spans = [top["round"] - base["round"] - 200 for chain in blocks.values()
+                 for top, base in zip(chain[0::2], chain[1::2])]
+        self.assertTrue(spans)
+        self.assertLessEqual(max(spans), allowance)
 
 
 class JournalAndRehearsalRefusalTests(unittest.TestCase):
@@ -1303,14 +1507,19 @@ class TimeBudgetTest(unittest.TestCase):
                 # capture_step: poll_attempts x 5 s + (poll_attempts - 1) x interval; plus every 5 s read, the
                 # three 10 s signing subprocesses, the 30 s decoder and, for 01D, B_reg and the postflight.
                 window = row["poll_attempts"] * 5 + (row["poll_attempts"] - 1) * row["poll_interval_seconds"]
-                reads = 5 + len(row["readbacks"]) + 7 * (1 + len(row["related_record_keys"]))
+                # Each account-proof readback is verified with one more read (capture_step).
+                proofs = sum(1 for entry in row["readbacks"] if entry["id"] == "account-proof")
+                self.assertEqual(proofs, 1)
+                reads = 5 + len(row["readbacks"]) + proofs + 7 * (1 + len(row["related_record_keys"]))
                 expected = reads * 5 + 30 + window + 30
                 if row["id"] == "01D":
                     expected += 3 * 5 + 4 * 7 * 5 + selected["breg_selection"]["max_wall_seconds"] + 5
                 self.assertEqual(runner.step_bound_seconds(selected, row), expected)
-                self.assertEqual(window, 719)
-        # Under the selected bounds one step alone outlasts the 600 s node lifetime.
-        self.assertGreater(min(runner.step_bound_seconds(selected, row) for row in selected["steps"]), 600)
+                self.assertEqual(window, 359)
+        # The selected four-step run still cannot fit the existing 600 s node lifetime.
+        self.assertEqual([runner.step_bound_seconds(selected, row) for row in selected["steps"]],
+                         [539, 609, 504, 974])
+        self.assertGreater(sum(runner.step_bound_seconds(selected, row) for row in selected["steps"]), 600)
 
     @staticmethod
     def frames(not_before, not_afters):
@@ -1376,7 +1585,10 @@ class TimeBudgetTest(unittest.TestCase):
                 # An operator environment value plays no part: only the recorded completion counts.
                 limits = runner.NativeIO.time_limits(io, manifest, plan)
             self.assertEqual(limits, {"launch_unix": genesis - 60.25, "lifetime_seconds": 600,
-                                      "node_end_unix": genesis + 539.75, "proof_end_unix": genesis + 596})
+                                      "node_end_unix": genesis + 539.75, "proof_end_unix": genesis + 596,
+                                      "proof_windows_unix": {ident: (genesis, genesis + 596)
+                                                             for ident in ("01A", "01B", "01C", "01D")}})
+
             unavailable = "recorded launch completion unavailable for this package"
             for label, overrides_text, change, message in (
                     ("completion before the window", None, {"checked_unix": genesis - 241}, unavailable),
@@ -1398,6 +1610,81 @@ class TimeBudgetTest(unittest.TestCase):
             completion.unlink()
             with self.assertRaisesRegex(ValueError, unavailable):
                 runner.NativeIO.time_limits(io, manifest, plan)
+
+    def test_extended_lifetime_requires_selected_node_launcher(self):
+        genesis = 1797595200
+        plan = self.frames(genesis * 1000, [(genesis + 596) * 1000] * 9)
+        clock = {"genesis_start": genesis, "operator_window": [genesis - 240, genesis - 15]}
+        with tempfile.TemporaryDirectory() as temp:
+            assembly = Path(temp)
+            (assembly / "package").mkdir()
+            (assembly / "manifest.json").write_text(json.dumps({"clock": clock}))
+            (assembly / "package/local-overrides.sh").write_text("export LOCALNET_MAX_SECONDS=3600\n")
+            (assembly / "owner203-completion.json").write_text(json.dumps({
+                "status": "WINDOW-VALIDATED-NOT-EXECUTION-AUTHORIZED",
+                "manifest_sha256": hashlib.sha256((assembly / "manifest.json").read_bytes()).hexdigest(),
+                "clock": clock, "checked_unix": genesis - 60}))
+            io = mock.Mock(assembly=assembly)
+            with self.assertRaisesRegex(ValueError, "3600 s launcher not present"):
+                runner.NativeIO.time_limits(io, {"clock": clock}, plan)
+            launcher = assembly / "pinned/node-source/scripts/testnet/include/terminal.sh"
+            launcher.parent.mkdir(parents=True)
+            launcher.write_text('[[ "$seconds" -ge 1 && "$seconds" -le 3600 ]]\n')
+            self.assertEqual(runner.NativeIO.time_limits(io, {"clock": clock}, plan)["lifetime_seconds"], 3600)
+            launcher.write_text('''nativeRuntimeLimit() {
+  local limit=3600 profile_file actual
+  case ${LOCALNET_RUNTIME_PROFILE:-legacy} in
+    legacy|op01) ;;
+    ordinary) limit=600 ;;
+  esac
+  [[ "$seconds" -ge 1 && "$seconds" -le "$limit" ]] || return 1
+}
+''')
+            self.assertEqual(runner.NativeIO.time_limits(io, {"clock": clock}, plan)["lifetime_seconds"], 3600)
+            launcher.write_text(launcher.read_text().replace('legacy|op01) ;;', 'legacy) ;;'))
+            with self.assertRaisesRegex(ValueError, "3600 s launcher not present"):
+                runner.NativeIO.time_limits(io, {"clock": clock}, plan)
+
+    def test_staggered_frames_budget_each_inclusion_and_final_capture(self):
+        now = time.time()
+        selected = plan()
+        for row in selected["steps"]:
+            row["poll_attempts"] = 30
+        bounds = [runner.step_bound_seconds(selected, row) for row in selected["steps"]]
+        starts = [now - 1, now + bounds[0] - 1, now + sum(bounds[:2]) - 1,
+                  now + sum(bounds[:3]) - 1]
+        windows = {row["id"]: (start, start + 596)
+                   for row, start in zip(selected["steps"], starts)}
+        limits = {"node_end_unix": now + sum(bounds) + 60,
+                  "proof_end_unix": windows["01A"][1], "proof_windows_unix": windows}
+        budget = runner.time_budget(limits, selected)
+        self.assertTrue(budget["sufficient"])
+        self.assertAlmostEqual(budget["schedule"]["01D"]["latest_inclusion_unix"] -
+                               budget["schedule"]["01D"]["start_unix"], 239)
+        limits["node_end_unix"] = now + sum(bounds) - 10
+        self.assertFalse(runner.time_budget(limits, selected)["sufficient"])
+        limits["node_end_unix"] = now + sum(bounds) + 60
+        windows["01C"] = (starts[0], starts[0] + 596)
+        self.assertFalse(runner.time_budget(limits, selected)["sufficient"])
+
+    def test_selected_sixty_poll_schedule_charges_01d_prestate_and_final_capture(self):
+        node, c04, proofs = test_p7_op01_compose.fixture()
+        selected = test_p7_op01_compose.composer.compose(node, c04, proofs, test_p7_op01_compose.g6,
+                                                         test_p7_op01_compose.selection, "ab" * 32, "cd" * 32,
+                                                         "ef" * 32)
+        genesis = 1797595200
+        windows = {ident: (genesis + start, genesis + end) for ident, start, end in
+                   (("01A", 280, 876), ("01B", 810, 1406), ("01C", 1420, 2016), ("01D", 1920, 2516))}
+        limits = {"node_end_unix": genesis + 3540, "proof_end_unix": genesis + 876,
+                  "proof_windows_unix": windows}
+        with mock.patch.object(runner.time, "time", return_value=genesis + 285):
+            budget = runner.time_budget(limits, selected)
+        self.assertTrue(budget["sufficient"])
+        self.assertEqual(list(budget["per_step_seconds"].values()), [539, 609, 504, 974])
+        self.assertEqual([budget["schedule"][ident]["latest_inclusion_unix"] - genesis
+                          for ident in ("01A", "01B", "01C", "01D")], [689, 1228, 1837, 2356])
+        self.assertEqual(budget["left_seconds"] - budget["needed_seconds"], 629)
+        self.assertEqual(windows["01D"][1] - budget["schedule"]["01D"]["latest_inclusion_unix"], 160)
 
 if __name__ == "__main__":
     unittest.main()

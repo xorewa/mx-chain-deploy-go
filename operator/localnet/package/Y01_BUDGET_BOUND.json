@@ -1,0 +1,24 @@
+{
+  "account_0_current_atomic": 630000000000000000,
+  "account_0_one_call_worst_atomic": 600000000000000000,
+  "account_1_18_calls_plus_value_worst_atomic": 15800000000000000000,
+  "account_1_current_atomic": 7140000000000000000,
+  "account_1_shortfall_atomic": 8660000000000000000,
+  "all_calls": 19,
+  "all_calls_plus_value_worst_atomic": 16400000000000000000,
+  "all_calls_worst_reserve_atomic": 11400000000000000000,
+  "epoch": 2,
+  "max_gas_limit_per_tx": 600000000,
+  "min_gas_price": 1000000000,
+  "per_call_initial_reserve_atomic": 600000000000000000,
+  "post_01d_calls": 15,
+  "post_01d_worst_reserve_atomic": 9000000000000000000,
+  "proposed_soak_only_account_1_balance_atomic": 15800000000000000000,
+  "registration_value_atomic": 5000000000000000000,
+  "schema": "y01-soak-bound-proposal-v1",
+  "source_sha256": {
+    "preview_economics_toml": "72fff420a14fa79f4af49a0bdf177198e869ed6dc1f31decb88c9ab24b5fc64e",
+    "sealed_a1_credits_json": "c358cd067f999b755788c67d5d014f42df19bdef3da74b726bd963f0016bf599"
+  },
+  "status": "PROPOSED_NOT_SEALED; FROZEN_CONFIG_RECHECK_REQUIRED"
+}

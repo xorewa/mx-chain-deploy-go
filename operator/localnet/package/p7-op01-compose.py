@@ -219,7 +219,7 @@ def compose(node, c04, proofs, g6, selection, node_sha, c04_sha, proof_sha):
                      "sender": address, "receiver": ESDT, "arguments": args,
                      "nonce": {"selected": "final-prestate-nonce"},
                      "value": numbers["value"], "gas_price": numbers["gas_price"],
-                     "gas_limit": numbers["gas_limit"], "poll_attempts": 120,
+                     "gas_limit": numbers["gas_limit"], "poll_attempts": 60,
                      "poll_interval_seconds": 1, "observer": "observer3",
                      "native_record_key": bound.descriptor(ident, "primary"),
                      "native_record_observer": "observer3",

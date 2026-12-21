@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from pathlib import Path
-import hashlib,importlib.util,json,shutil,sys,os,tomllib,re
+import hashlib,importlib.util,json,shutil,sys,os,tomllib,re,shlex
 from native_vm_artifacts import release_identity
 from node_build_selection import QUALIFICATION, NATIVE_RECEIPT_CONTRACT, bound_selection, executable_selection
 from package_layout import package_tmux_socket,NATIVE_TMUX_SESSIONS
@@ -91,7 +91,7 @@ if sp218_name:
  sp218=segment(sp218_name)
  runtime={name:sha for sha,name in (line.split('  ',1) for line in (assembly/'ordinary-runtime.sha256').read_text().splitlines() if '  ' in line)}
  prefix='ordinary-runner-source/packages/multiversx-execution-driver/'
- for entry in ['sp218-session.py','sp218_restart.py','sp218-u-setup.py','p7-op01-runner.py','p7-native-runner.py','p7-campaign-runner.py','op01-breg.py','op01-record-common.py',prefix+'sp218-canonical.mjs',prefix+'sp218-runner.mjs',prefix+'sp218-runner-core.mjs',prefix+'sp218-pair-keys.mjs',prefix+'sp218-u-sign.mjs',prefix+'sp218-u-ordinary-sign.mjs',prefix+'test-sp218-u-sign.mjs',prefix+'p7-hash-original.mjs',prefix+'sp218_observations.py']:
+ for entry in ['sp218-session.py','sp218_restart.py','sp218-u-setup.py','SP218_U_TIMING.json','p7-op01-runner.py','p7-native-runner.py','p7-campaign-runner.py','op01-breg.py','op01-record-common.py',prefix+'sp218-canonical.mjs',prefix+'sp218-runner.mjs',prefix+'sp218-runner-core.mjs',prefix+'sp218-pair-keys.mjs',prefix+'sp218-u-sign.mjs',prefix+'sp218-u-ordinary-sign.mjs',prefix+'test-sp218-u-sign.mjs',prefix+'p7-hash-original.mjs',prefix+'sp218_observations.py']:
   if not (assembly/entry).is_file() or runtime.get(entry)!=hashlib.sha256((assembly/entry).read_bytes()).hexdigest():
    raise ValueError('SP2-18 runtime member is not sealed: '+entry)
 qualification=None
@@ -227,6 +227,17 @@ script=node_source/'scripts/testnet'
 op={'preflight':{'argv':['/bin/bash',str(script/'preflight.sh'),'--expect-package-sha256',native],'cwd':str(pkg),'timeout_seconds':30},'start':{'argv':['/bin/bash',str(script/'start.sh'),'--expect-package-sha256',native],'cwd':str(pkg),'timeout_seconds':120},'health':{'argv':['/bin/bash',str(assembly/'monitor.sh')],'cwd':str(pkg),'timeout_seconds':300},'shutdown':{'argv':['/bin/bash',str(script/'stop.sh')],'cwd':str(pkg),'timeout_seconds':60}}
 window_open = genesis-1200 if mode == QUALIFICATION else genesis-240
 manifest={'schema':'f3-sealed-localnet-manifest-v1','package_root':str(pkg),'native_package_identity':{'sha256':native},'member_count':len(members),'members':members,'frozen_operator':frozen,'node':json.loads((cfg/'release.json').read_text())['native_source']['node'],'roles':roles,'clock':{'genesis_start':genesis,'operator_window':[window_open,genesis-15]},'termui':{'target_endpoint':'127.0.0.1:10001','argv':['./termui','--address','127.0.0.1:10001']},'tmux_socket':str(tmux_socket),'sessions':list(NATIVE_TMUX_SESSIONS),'proxy':{'loopback':'127.0.0.1:7950'},'gas_schedule':{'active_file':str(gas),'generated_sha256':digest(gas),'section_sha256':hashlib.sha256(b'[DRWACarrierCost]'+sec).hexdigest()},'operator_env':{'LOCAL_OVERRIDES':str(pkg/'local-overrides.sh'),'NATIVE_DRWA_STARTUP_RECORD':anchor,'NATIVE_DRWA_OVERLAY':str(cfg/'drwa.toml')},'operator_argv':op,'monitor_sha256':digest(assembly/'monitor.sh'),'monitor_python_sha256':digest(assembly/'monitor.py'),'scope':'owner-entry-154-synthetic-localnet-only','overlay_sha256':digest(cfg/'drwa.toml')}
+y01_soak=os.environ.get('DRWA_Y01_SOAK','0')
+if y01_soak not in ('0','1'):
+ raise ValueError('unknown Y01 soak selector')
+if y01_soak=='1':
+ if mode!='ordinary': raise ValueError('Y01 soak requires a separate ordinary-mode assembly')
+ from y01_soak_runtime import validate_sealed_selection
+ manifest['y01_soak_runtime']=validate_sealed_selection(pkg,members)
+ from y01_soak_funding import verify as verify_y01_soak_funding
+ manifest['y01_soak_funding']=verify_y01_soak_funding(pkg,members)
+elif 'soak/runtime-seconds' in members and not os.environ.get('DRWA_SP218_SEGMENT'):
+ raise ValueError('unselected Y01 soak runtime member')
 ext3_rehearsal=os.environ.get('DRWA_EXT3_V3_REHEARSAL','')
 if ext3_rehearsal not in ('','1'):
  raise ValueError('unknown EXT-3 rehearsal selection')
@@ -317,6 +328,24 @@ if sp218 is not None:
   from sp218_feature_overlay import manifest_selection
   manifest.update(manifest_selection(cfg,os.environ['DRWA_SP218_FEATURE_MODE'],
       os.environ.get('DRWA_SP218_ACCOUNT_MODE',''),os.environ.get('DRWA_SP218_FEATURE_SHA256','')))
+ if manifest.get('sp218_feature_mode')=='enabled' and manifest.get('sp218_account_mode')=='unmarked':
+  overrides=(pkg/'local-overrides.sh').read_text()
+  profile=pkg/'soak/runtime-seconds'
+  scope=pkg/'soak/runtime-scope'
+  selected_lines=('export LOCALNET_MAX_SECONDS=6000\n',
+                  'export LOCALNET_RUNTIME_PROFILE=package-u\n',
+                  f'export LOCALNET_SOAK_PROFILE_FILE={shlex.quote(str(profile))}\n',
+                  'export LOCALNET_SOAK_PROFILE_SHA256=46251acfc71ec25370b9130041437638dd8bb98c6ce57a89d869f39d826358d5\n',
+                  f'export LOCALNET_RUNTIME_SCOPE_FILE={shlex.quote(str(scope))}\n',
+                  'export LOCALNET_RUNTIME_SCOPE_SHA256=762e9e172482f8d25b18703c1a9a8440ff64edf8383b540aa89c2f9ce8574cbe\n')
+  if (members.get('soak/runtime-seconds')!=
+      {'sha256':'46251acfc71ec25370b9130041437638dd8bb98c6ce57a89d869f39d826358d5','bytes':5} or
+      members.get('soak/runtime-scope')!=
+      {'sha256':'762e9e172482f8d25b18703c1a9a8440ff64edf8383b540aa89c2f9ce8574cbe','bytes':10} or
+      any(overrides.count(line)!=1 for line in selected_lines)):
+   raise ValueError('SP2-18 U enabled profile is not the exact sealed 6000-second selection')
+ elif 'soak/runtime-seconds' in members or 'soak/runtime-scope' in members:
+  raise ValueError('SP2-18 ordinary profile contains an enabled U lifetime')
  donor_file=assembly/'sp218-donor-public.json'
  donor=json.loads(donor_file.read_text())
  if (donor.get('schema')!='sp218-conserved-genesis-donor-v1' or donor.get('shard')!=2 or
@@ -334,8 +363,8 @@ if sp218 is not None:
  shutil.copy2(src/'sp218_launch.py',operator/'sp218_launch.py')
  shutil.copy2(src/'sp218_qualified_launch_startup_view.py',operator/'sp218_qualified_launch_startup_view.py')
  qualified=operator/'sp218_qualified_launch_startup_view.py'
- if digest(qualified)!='8c66a0f14f9daebee2b93dd35fa7b5cf143ae3a3bd957cfd9d6ea30856fe050a':
-  raise ValueError('SP2-18 historical qualified operator differs')
+ if digest(qualified)!='b613b0782bcba6a6144eef6d8f033341d10ee2d4ac3c757885cf1da68dd13bbb':
+  raise ValueError('SP2-18 selected U qualified operator differs')
  manifest['sp218_qualified_operator']={'sha256':digest(qualified),'bytes':qualified.stat().st_size}
  launcher=operator/'sp218_launch.py'
  manifest['sp218_launcher']={'sha256':digest(launcher),'bytes':launcher.stat().st_size}

@@ -7,6 +7,7 @@ leaves the F5 material directory. Importing this module performs no I/O.
 """
 import base64
 import hashlib
+import http.client
 import importlib.util
 import json
 import os
@@ -510,7 +511,16 @@ class NativeIO:
         """The two ends of this attempt: the sealed node lifetime from the recorded launch, and the proof expiry."""
         values = re.findall(r"(?m)^export LOCALNET_MAX_SECONDS=([0-9]+)$",
                             (self.assembly / "package/local-overrides.sh").read_text())
-        require(len(values) == 1 and 1 <= int(values[0]) <= 600, "sealed node lifetime unavailable; nothing signed")
+        require(len(values) == 1 and int(values[0]) in (600, 3600),
+                "sealed node lifetime unavailable; nothing signed")
+        if int(values[0]) == 3600:
+            launcher = self.assembly / "pinned/node-source/scripts/testnet/include/terminal.sh"
+            require(launcher.is_file() and
+                    ('"$seconds" -le 3600' in launcher.read_text() or
+                     all(part in launcher.read_text() for part in (
+                         'local limit=3600', 'case ${LOCALNET_RUNTIME_PROFILE:-legacy} in',
+                         'legacy|op01) ;;', '"$seconds" -le "$limit"'))),
+                    "3600 s launcher not present in selected Node; nothing signed")
         # The launch is the staged-window completion of this exact sealed manifest, recorded inside the window.
         recorded = self.assembly / "owner203-completion.json"
         require(recorded.is_file() and not recorded.is_symlink(),
@@ -523,7 +533,8 @@ class NativeIO:
                 type(checked) in (int, float) and window[0] <= checked <= window[1],
                 "recorded launch completion unavailable for this package; nothing signed")
         return {"launch_unix": checked, "lifetime_seconds": int(values[0]),
-                "node_end_unix": checked + int(values[0]), "proof_end_unix": proof_validity_end_unix(plan)}
+                "node_end_unix": checked + int(values[0]), "proof_end_unix": proof_validity_end_unix(plan),
+                "proof_windows_unix": proof_windows_unix(plan)}
 
     def decode_record(self, row, capture):
         path = self.assembly / "package" / row["record_decoder"]
@@ -595,11 +606,27 @@ def process_status(io, tx_hash, deadline, late_path):
 # keeps the send out of the first post-activation epoch boundary.
 ENFORCEMENT_MIN_ROUNDS = 200
 ENFORCEMENT_POLL_SECONDS = 2
+# G-2 (C-OP01 R9 rehearsal, 18 Dec; coordinator ruling): the purpose above is kept, the "no missed round" form is
+# not. That form could never be met: the rehearsal on the sealed 12-role package missed 1 to 8 rounds per chain
+# in its first 200 Supernova rounds. The window is now N committed V3 blocks (a nonce difference of N, N as above),
+# the base block already of an epoch at or after enforcement, and at most ALLOWANCE missed rounds inside it (a
+# round difference of at most N + ALLOWANCE), so it still spans at least N rounds of 600 ms and still starts
+# inside the enforcement epochs. Allowance basis (measured, evidence/f_lanes/c-op01-r9-20261218/G2_ALLOWANCE.md):
+# the sealed package's rehearsal missed at most 8 rounds per chain (metachain; shards 3 to 4), every miss single;
+# the shortest chain stall observed in any run is 18 consecutive missed rounds (EXT-4 run d metachain; run c
+# metachain 19, shards 56 and 89). 17 is the largest allowance that still refuses every observed stall, and it
+# admits the measured worst case of the sealed package.
+ENFORCEMENT_MISSED_ROUND_ALLOWANCE = 17
+# G-1 (same ruling): an observer transport or HTTP error during the wait is "not enforced in this sample", never an
+# abort; the rehearsal's metachain observer answered HTTP 500 "block not found" for its own final nonce at its
+# epoch-4 start. At the bound the gate still refuses with nothing signed, and names every observer whose latest
+# samples all failed. Any other fault (a refused route, a malformed answer) stays fatal at once.
+OBSERVER_FAULTS = (OSError, http.client.HTTPException)
 # Timing basis (independent review F of C-OP01 R9). The node switches round duration per round, not per epoch: at
 # Node 095c1e2 consensus/round/round.go:230-236 (TimeDurationForRound) uses the Supernova duration only for rounds at
 # or after SupernovaEnableRound, and V3 headers (lastExecutionResult, required below) start at that round. With the
 # sealed configuration (SupernovaEnableRound 40; 4000 ms before it, 600 ms from it) the earliest enforcement is
-# 40 x 4 s + 200 x 0.6 s = 280 s after genesis, a lower bound: any missed round restarts the consecutive window.
+# 40 x 4 s + 200 x 0.6 s = 280 s after genesis, a lower bound: each missed round inside the window adds 0.6 s.
 # enforcement_requirement's per-epoch sum below is only the wait's upper bound; execute() caps the wait by the time
 # budget (time_budget) so it never runs past the last moment 01A-01D could still finish.
 METACHAIN = 4294967295
@@ -637,17 +664,29 @@ def enforcement_requirement(assembly, manifest):
     shards = sorted(observers.values())
     require(shards and shards[-1] == METACHAIN and shards[:-1] == list(range(len(shards) - 1)),
             "sealed package lacks an observer for every shard and the metachain")
-    return {"enforcement_epoch": enforcement, "rounds": rounds, "bound_seconds": bound,
+    return {"enforcement_epoch": enforcement, "rounds": rounds,
+            "missed_round_allowance": ENFORCEMENT_MISSED_ROUND_ALLOWANCE, "bound_seconds": bound,
             "poll_seconds": ENFORCEMENT_POLL_SECONDS, "observers": observers}
 
 
+def observer_fault(exc):
+    """A short, recordable description of one observer transport or HTTP error."""
+    if isinstance(exc, urllib.error.HTTPError):
+        raw = exc.read(4097) if exc.fp is not None else b""
+        return f"HTTP {exc.code}: " + raw[:300].decode("utf-8", "replace")
+    return (type(exc).__name__ + ": " + str(exc))[:300]
+
+
 def await_enforcement(io, manifest, root, latest_unix=None):
-    """Bounded wait for every shard and the metachain to show N consecutive committed
-    V3 blocks of epochs at or after enforcement. Never signs; refuses at the bound.
+    """Bounded wait for every shard and the metachain to show N committed V3 blocks of epochs at or after
+    enforcement with at most the allowance of missed rounds between them. Never signs; refuses at the bound.
 
     latest_unix, when given, caps the wait at that wall-clock moment (the OP01 time budget)."""
     selected = io.enforcement_requirement(manifest)
     epoch, rounds = selected["enforcement_epoch"], selected["rounds"]
+    allowance = selected["missed_round_allowance"]
+    require(type(rounds) is int and rounds > 0 and type(allowance) is int and allowance >= 0,
+            "enforcement window or missed-round allowance unavailable")
     deadline = time.monotonic() + selected["bound_seconds"]
     capped = latest_unix is not None and time.monotonic() + (latest_unix - time.time()) < deadline
     if capped:
@@ -658,38 +697,71 @@ def await_enforcement(io, manifest, root, latest_unix=None):
                 type(block.get("epoch")) is int and block["epoch"] >= epoch and
                 type(block.get("round")) is int and type(block.get("lastExecutionResult")) is dict)
 
+    def sample_row(role, shard):
+        final = io.observe(manifest, role, "/network/status").get("status", {}).get("erd_highest_final_nonce")
+        require(type(final) is int and final >= 0, "observer final nonce unavailable")
+        row = {"role": role, "shard": shard, "final_nonce": final, "enforced": False}
+        if final < rounds:
+            row["reason"] = "fewer committed blocks than the window"
+            return row
+        top = io.observe(manifest, role, f"/block/by-nonce/{final}?withTxs=true&withLogs=true").get("block")
+        # The call span stays byte-identical to the Round 49 route contract's fingerprinted one (callsite_sha256).
+        base = io.observe(manifest, role,
+                                  f"/block/by-nonce/{final - rounds}?withTxs=true&withLogs=true").get("block")
+        for name, block in (("top", top), ("base", base)):
+            if type(block) is dict:
+                row[name] = {"nonce": block.get("nonce"), "epoch": block.get("epoch"), "round": block.get("round"),
+                             "v3": type(block.get("lastExecutionResult")) is dict}
+        if not enforced(top, final, shard):
+            row["reason"] = f"the final block is not an enforced V3 block of epoch >= {epoch}"
+        elif not enforced(base, final - rounds, shard):
+            row["reason"] = f"the window starts before an enforced V3 block of epoch >= {epoch}"
+        else:
+            missed = top["round"] - base["round"] - rounds
+            row["missed_rounds"] = missed
+            if missed < 0:
+                row["reason"] = "the window's rounds are inconsistent"
+            elif missed > allowance:
+                row["reason"] = f"{missed} missed rounds in the window exceed the allowance {allowance}"
+            else:
+                row["enforced"] = True
+        return row
+
     samples = 0
+    errors = {}
     while True:
         samples += 1
         observed, ready = [], True
         for role, shard in sorted(selected["observers"].items()):
-            final = io.observe(manifest, role, "/network/status").get("status", {}).get("erd_highest_final_nonce")
-            require(type(final) is int and final >= 0, "observer final nonce unavailable")
-            row = {"role": role, "shard": shard, "final_nonce": final, "enforced": False}
-            if final >= rounds:
-                top = io.observe(manifest, role, f"/block/by-nonce/{final}?withTxs=true&withLogs=true").get("block")
-                base = io.observe(manifest, role,
-                                  f"/block/by-nonce/{final - rounds}?withTxs=true&withLogs=true").get("block")
-                row["enforced"] = (enforced(top, final, shard) and enforced(base, final - rounds, shard) and
-                                   top["round"] - base["round"] == rounds)
-                for name, block in (("top", top), ("base", base)):
-                    if type(block) is dict:
-                        row[name] = {"nonce": block.get("nonce"), "epoch": block.get("epoch"),
-                                     "round": block.get("round"),
-                                     "v3": type(block.get("lastExecutionResult")) is dict}
+            try:
+                row = sample_row(role, shard)
+                if role in errors:
+                    errors[role]["trailing_failed_samples"] = 0
+            except OBSERVER_FAULTS as exc:
+                fault = errors.setdefault(role, {"failed_samples": 0, "trailing_failed_samples": 0})
+                fault["failed_samples"] += 1
+                fault["trailing_failed_samples"] += 1
+                fault["last_error"] = observer_fault(exc)
+                row = {"role": role, "shard": shard, "enforced": False, "error": fault["last_error"],
+                       "reason": "observer error; not enforced in this sample"}
             ready = ready and row["enforced"]
             observed.append(row)
-        record = {"enforcement_epoch": epoch, "consecutive_rounds": rounds,
+        record = {"enforcement_epoch": epoch, "committed_blocks": rounds, "missed_round_allowance": allowance,
                   "bound_seconds": selected["bound_seconds"], "samples": samples, "observed": observed,
-                  "deadline": "time budget" if capped else "sealed bound"}
+                  "observer_errors": errors, "deadline": "time budget" if capped else "sealed bound"}
         if ready:
-            put_new(Path(root) / "ENFORCEMENT.json", dict(record, status="ENFORCED; CONSECUTIVE ROUNDS COMMITTED"))
+            put_new(Path(root) / "ENFORCEMENT.json",
+                    dict(record, status="ENFORCED; COMMITTED V3 BLOCKS WITHIN THE MISSED-ROUND ALLOWANCE"))
             return record
         if time.monotonic() + selected["poll_seconds"] >= deadline:
             put_new(Path(root) / "ENFORCEMENT.json", dict(record, status="NOT ENFORCED WITHIN BOUND; NOTHING SIGNED"))
+            failing = "".join(f"; observer {role} failed on the last {fault['trailing_failed_samples']} of "
+                              f"{samples} samples ({fault['last_error']})"
+                              for role, fault in sorted(errors.items()) if fault["trailing_failed_samples"])
             if capped:
-                raise ValueError("DRWA enforcement not observed before the OP01 time budget runs out; nothing signed")
-            raise ValueError("DRWA enforcement not observed within the sealed bound; nothing signed")
+                raise ValueError("DRWA enforcement not observed before the OP01 time budget runs out" + failing +
+                                 "; nothing signed")
+            raise ValueError("DRWA enforcement not observed within the sealed bound" + failing + "; nothing signed")
         time.sleep(selected["poll_seconds"])
 
 
@@ -699,7 +771,7 @@ REHEARSAL_POLLS = 3
 
 # Time budget before the first signature (independent review F of C-OP01 R9). Two clocks end an OP01 attempt:
 # - the node process lifetime: the Node launcher runs every node under /usr/bin/timeout LOCALNET_MAX_SECONDS
-#   (scripts/testnet/include/terminal.sh:54 accepts only 1..600; :174/:179 apply it), sealed in the package's
+#   (scripts/testnet/include/terminal.sh:54 sets the selected cap; :174/:179 apply it), sealed in the package's
 #   local-overrides.sh, from that process's own start. Every node starts after the staged-window completion the
 #   launch records (owner203-completion.json checked_unix, written immediately before the operator starts), so that
 #   recorded moment + the lifetime is the conservative end;
@@ -731,8 +803,8 @@ def frame_fields(raw):
     return fields
 
 
-def proof_validity_end_unix(plan):
-    """The earliest not-after of every signed proof frame in the plan's 01A-01D arguments.
+def proof_windows_unix(plan):
+    """Intersect the signed proof windows belonging to each original.
 
     01A's two possessions and each envelope of 01C's proof frame and 01D's certificate frame are
     frame(message, positions, signatures) whose message ends with u64 not-before, u64 not-after; 01B's certificate
@@ -741,9 +813,11 @@ def proof_validity_end_unix(plan):
         require(len(not_before) == 8 and len(not_after) == 8 and
                 int.from_bytes(not_before, "big") < int.from_bytes(not_after, "big"),
                 "proof frame validity unreadable; nothing signed")
-        return int.from_bytes(not_after, "big")
+        start, end = int.from_bytes(not_before, "big"), int.from_bytes(not_after, "big")
+        require(end - start <= 596000, "proof frame exceeds native validity; nothing signed")
+        return start / 1000, end / 1000
 
-    def envelope_end(raw):
+    def envelope_window(raw):
         envelope = frame_fields(raw)
         require(len(envelope) == 3, "proof envelope differs; nothing signed")
         message = frame_fields(envelope[0])
@@ -751,15 +825,25 @@ def proof_validity_end_unix(plan):
         return window(message[-2], message[-1])
 
     args = {row["id"]: row["arguments"] for row in plan["steps"]}
-    ends = [envelope_end(bytes.fromhex(args["01A"][2])), envelope_end(bytes.fromhex(args["01A"][3]))]
+    windows = {"01A": [envelope_window(bytes.fromhex(args["01A"][2])),
+                       envelope_window(bytes.fromhex(args["01A"][3]))]}
     certificate = frame_fields(bytes.fromhex(args["01B"][5]))
     require(len(certificate) == 7, "01B certificate differs; nothing signed")
-    ends.append(window(certificate[3], certificate[4]))
+    windows["01B"] = [window(certificate[3], certificate[4])]
     for ident, index in (("01C", 1), ("01D", 2)):
         envelopes = frame_fields(bytes.fromhex(args[ident][index]))
         require(len(envelopes) == 3, ident + " proof frames differ; nothing signed")
-        ends += [envelope_end(raw) for raw in envelopes]
-    return min(ends) / 1000
+        windows[ident] = [envelope_window(raw) for raw in envelopes]
+    result = {ident: (max(start for start, _ in entries), min(end for _, end in entries))
+              for ident, entries in windows.items()}
+    require(all(start < end for start, end in result.values()),
+            "step proof frames have no common validity; nothing signed")
+    return result
+
+
+def proof_validity_end_unix(plan):
+    """Legacy earliest end, also used by the rehearsal's conservative wait cap."""
+    return min(end for _, end in proof_windows_unix(plan).values())
 
 
 def step_bound_seconds(plan, row):
@@ -770,6 +854,8 @@ def step_bound_seconds(plan, row):
              + 2  # network config, send
              + 2  # finalized status and header
              + len(row["readbacks"])
+             # capture_step verifies the payer account proof with one more read per account-proof readback
+             + sum(1 for entry in row["readbacks"] if type(entry) is dict and entry.get("id") == "account-proof")
              + NATIVE_KEY_READS * (1 + len(row["related_record_keys"])))
     seconds = reads * HTTP_BOUND_SECONDS + SIGN_BOUND_SECONDS + receipt_window + DECODE_BOUND_SECONDS
     if row["id"] == "01D":
@@ -782,6 +868,37 @@ def step_bound_seconds(plan, row):
 
 def time_budget(limits, plan):
     """Time left before the earlier of the two ends against the time every step may take."""
+    if "proof_windows_unix" in limits:
+        windows = limits["proof_windows_unix"]
+        now = time.time()
+        cursor = now
+        elapsed = 0
+        latest = limits["node_end_unix"]
+        schedule = {}
+        for row in plan["steps"]:
+            ident = row["id"]
+            start, end = windows[ident]
+            cursor = max(cursor, start)
+            receipt = row["poll_attempts"] * 5 + max(0, row["poll_attempts"] - 1) * row["poll_interval_seconds"]
+            # Inclusion cannot be later than the completed receipt read. Count all reads before it.
+            before_inclusion_reads = HTTP_BOUND_SECONDS * (3 + (3 if ident == "01D" else 0))
+            inclusion = cursor + before_inclusion_reads + SIGN_BOUND_SECONDS + receipt
+            latest = min(latest, end - elapsed - before_inclusion_reads - SIGN_BOUND_SECONDS - receipt)
+            schedule[ident] = {"start_unix": cursor, "proof_end_unix": end,
+                               "latest_inclusion_unix": inclusion,
+                               "fits_proof": inclusion <= end}
+            bound = step_bound_seconds(plan, row)
+            cursor += bound
+            elapsed += bound
+        latest = min(latest, limits["node_end_unix"] - elapsed)
+        sufficient = all(item["fits_proof"] for item in schedule.values()) and cursor <= limits["node_end_unix"]
+        return {"node_end_unix": limits["node_end_unix"], "proof_end_unix": limits["proof_end_unix"],
+                "binding_limit": "per-step proof frames and node process lifetime",
+                "needed_seconds": round(cursor - time.time(), 3), "per_step_seconds":
+                {row["id"]: step_bound_seconds(plan, row) for row in plan["steps"]},
+                "left_seconds": round(limits["node_end_unix"] - time.time(), 3),
+                "latest_enforcement_unix": latest,
+                "schedule": schedule, "sufficient": sufficient}
     end = min(limits["node_end_unix"], limits["proof_end_unix"])
     per_step = {row["id"]: step_bound_seconds(plan, row) for row in plan["steps"]}
     needed = sum(per_step.values())
@@ -814,6 +931,9 @@ def rehearse_receipt_window(io, row, folder):
 
 
 def capture_step(io, manifest, row, tx, tx_hash, prestate, folder):
+    if hasattr(io, "guard_capture_step"):
+        require(io.guard_capture_step(row, tx, tx_hash) is True,
+                "soak send gate absent before network request")
     config = io.request("/network/config")["config"]
     put_new(folder / "NETWORK_CONFIG.json", config)
     require(config.get("erd_chain_id") == "local-testnet", "gateway chain differs")
@@ -1127,7 +1247,7 @@ def preflight_before_sign(plan, manifest, io, root):
     return execute(plan, manifest, io, root, stop_before_sign=True)
 
 
-def execute(plan, manifest, io, root, stop_before_sign=False):
+def execute(plan, manifest, io, root, stop_before_sign=False, before_sign=None, after_step=None):
     """Execute once; injected IO permits offline in-process transport fixtures.
 
     The rehearsal (stop_before_sign) runs this same path, journal included, and
@@ -1148,6 +1268,11 @@ def execute(plan, manifest, io, root, stop_before_sign=False):
             put_new(root / "GENESIS-READBACK.json", io.genesis_preflight(manifest, plan))
         for row in plan["steps"]:
             ident = row["id"]
+            if not stop_before_sign and "proof_windows_unix" in limits:
+                frame_start, frame_end = limits["proof_windows_unix"][ident]
+                if time.time() < frame_start:
+                    time.sleep(frame_start - time.time())
+                require(time.time() < frame_end, ident + " proof frame expired; stop without rebroadcast")
             if (attempts / (ident + ".json")).exists():
                 raise PriorAttempt("previous OP01 original may have been submitted: " + ident)
             folder = root / FOLDERS[ident]
@@ -1170,7 +1295,17 @@ def execute(plan, manifest, io, root, stop_before_sign=False):
                                                "unsigned_original": tx,
                                                "receipt_window_rehearsal": window})
                 return {}
+            if "proof_windows_unix" in limits:
+                receipt = row["poll_attempts"] * 5 + max(0, row["poll_attempts"] - 1) * row["poll_interval_seconds"]
+                require(time.time() + SIGN_BOUND_SECONDS + 2 * HTTP_BOUND_SECONDS + receipt <= frame_end,
+                        ident + " inclusion cannot fit signed proof frame; stop before signature")
+            if before_sign is not None:
+                require(before_sign(row, tx, earlier, prestate, folder) is True,
+                        ident + " external verified-frame gate refused; nothing signed")
             signed, tx_hash = io.sign(row["signer_index"], tx)
+            if hasattr(io, "guard_signed_original"):
+                require(io.guard_signed_original(row, signed, tx_hash) is True,
+                        ident + " verified signed original refused before journal")
             # Durable marker before the first network send. If any response is
             # ambiguous, even a different output directory cannot resend.
             marker = {"id": ident, "hash": tx_hash, "signed_original": signed,
@@ -1197,6 +1332,9 @@ def execute(plan, manifest, io, root, stop_before_sign=False):
             check_oracle(captured, row["oracle"], ident)
             put_new(folder / "ORACLE.json", {"id": ident, "status": "PASS"})
             earlier[ident] = captured
+            if after_step is not None:
+                require(after_step(row, captured, earlier) is True,
+                        ident + " external supervision refused; no next signature")
         put_new(root / "RESULT.json", {"status": "FOUR-STEP-CAPTURED; OWNER REVIEW PENDING",
                                        "steps": list(earlier)})
         return earlier

@@ -26,6 +26,34 @@ def load(name, file):
 rr = load('role_restart_under_test', 'lifecycle/role_restart.py')
 
 
+class OP01LauncherSelectionTest(unittest.TestCase):
+    def test_selected_profile_launcher_and_refusal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pkg = root / 'package'
+            pkg.mkdir()
+            overrides = pkg / 'local-overrides.sh'
+            overrides.write_text('export LOCALNET_MAX_SECONDS=3600\n')
+            launcher = root / 'pinned/node-source/scripts/testnet/include/terminal.sh'
+            launcher.parent.mkdir(parents=True)
+            launcher.write_text('''nativeRuntimeLimit() {
+  local limit=3600 profile_file actual
+  case ${LOCALNET_RUNTIME_PROFILE:-legacy} in
+    legacy|op01) ;;
+    ordinary) limit=600 ;;
+  esac
+  [[ "$seconds" -ge 1 && "$seconds" -le "$limit" ]] || return 1
+}
+''')
+            manifest = {'package_root': str(pkg),
+                        'operator_env': {'LOCAL_OVERRIDES': str(overrides)},
+                        'members': {'local-overrides.sh': {'sha256': digest(overrides.read_bytes())}}}
+            self.assertEqual(rr.native_runtime_seconds(manifest), 3600)
+            launcher.write_text(launcher.read_text().replace('local limit=3600', 'local limit=600'))
+            with self.assertRaisesRegex(rr.RestartRefused, 'does not admit 3600'):
+                rr.native_runtime_seconds(manifest)
+
+
 def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 

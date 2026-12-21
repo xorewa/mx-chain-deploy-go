@@ -13,7 +13,7 @@ import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from role_restart import LinuxProcesses, first_node_start
+from role_restart import LinuxProcesses, first_node_start, native_runtime_seconds
 from restart_procedure import (PASS, OP05_SCHEMA, genesis_probes,
                                result_record, write_once)
 from sp218_restart import op05, procedure_context
@@ -50,12 +50,8 @@ def run(assembly, manifest_hash, evidence):
         raise ValueError("restart segment selection differs")
     evidence.mkdir(mode=0o700)
     first,_=first_node_start(manifest,LinuxProcesses())
-    # Preserve the native hard 600s cap and existing 60s stop reserve, as
-    # well as the 338s procedure cap. No extra time from a new process.
-    # The runtime parser resides in the sealed launcher, not a guessed value.
-    launcher_spec=importlib.util.spec_from_file_location('frozen_launcher',assembly/'operator/launch_startup_view.py')
-    launcher=importlib.util.module_from_spec(launcher_spec);launcher_spec.loader.exec_module(launcher)
-    limit=launcher.native_runtime_seconds(manifest['operator_env']['LOCAL_OVERRIDES'])
+    # The selected U member and override are both checked by the sealed role layer.
+    limit=native_runtime_seconds(manifest)
     enabled_setup=(manifest.get('sp218_feature_mode')=='enabled' and
                    manifest.get('sp218_account_mode')=='unmarked')
     if enabled_setup:

@@ -138,9 +138,10 @@ class SealedP7GateTests(unittest.TestCase):
         native = self.sealed_native()
         record, requests = self.gate(native, manifest, name="enforced")
         self.assertEqual(record["enforcement_epoch"], 2)
-        self.assertEqual(record["consecutive_rounds"], 200)
+        self.assertEqual(record["committed_blocks"], 200)
+        self.assertEqual(record["missed_round_allowance"], 17)
         self.assertEqual(sorted(row["shard"] for row in record["observed"]), [0, 1, 2, METACHAIN])
-        self.assertEqual(json.loads(self.record.read_text())["status"], "ENFORCED; CONSECUTIVE ROUNDS COMMITTED")
+        self.assertEqual(json.loads(self.record.read_text())["status"], "ENFORCED; COMMITTED V3 BLOCKS WITHIN THE MISSED-ROUND ALLOWANCE")
         self.assertTrue(all(url.startswith("http://127.0.0.1:1000") for url in requests))
         self.assertIn("http://127.0.0.1:10003/block/by-nonce/200?withTxs=true&withLogs=true", requests)
         # Not enforced: the metachain base block is still in epoch 1; refusal at the sealed bound.

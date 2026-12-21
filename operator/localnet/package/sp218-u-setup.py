@@ -30,8 +30,141 @@ STEPS = (
 def require(ok, message):
     if not ok: raise ValueError(message)
 
-def execute(plan, manifest, io, root, collector=op01):
-    """One irreversible sequence. All native reads are rooted by X74's collector."""
+# Pre-sign time budget, on the pattern of the OP01 guard (p7-op01-runner.py step_bound_seconds and
+# time_budget): U signs its first setup original only if every setup step, under this module's own bounds,
+# and then the case's ordinary segment budget fit before U's hard deadline. That deadline is the session's
+# first node start + native lifetime - 60 s stop reserve - op05 close reserve (sp218-session.py:21-25,60-66),
+# passed here as a monotonic instant. Once anything is signed the attempt never refuses on time.
+U_SIGN_BOUND_SECONDS = 20  # UOpsIO.sign and ordinary_original: two node subprocesses of 10 s each
+U_MATERIAL_BOUND_SECONDS = 20  # UOpsIO.material_call subprocess timeout
+U_SETUP_READS = 1 + 2 + 2 + 4 + 1  # prestate; config/send; status/header; four readbacks; proof verify
+U_ORDINARY_READS = U_SETUP_READS + 1  # ordinary_original performs a second final prestate read
+# Native keys per step at the sealed material f75f3ad7 (scripts/drwa-live-material/main.go): 01A enrolChecks
+# 3 + 2 (:148-163); 01B decisionChecks 2 (:197-203); 01C/01D predecessor later-reads 8/9 (:281-300) and verified
+# 1/0 (:320-327). The budget takes the larger of these and the material actually returned for 01A.
+U_VERIFY_KEYS = {'01A': 5, '01B': 2, '01C': 1, '01D': 0}
+U_PREDECESSOR_KEYS = {'01A': 0, '01B': 0, '01C': 8, '01D': 9}
+U_MATERIAL_CALLS = {'01A': 1, '01B': 1, '01C': 2, '01D': 2}
+BREG_MAX_WALL_SECONDS = 240  # UOpsIO.breg selection; its subprocess timeout adds 5 s
+U_NATIVE_READY_KEYS = 3  # UOpsIO.native_ready: primary, intent, activation
+U_POSTFLIGHT_KEYS = 4  # p7-op01-runner.py registration_postflight: count, entry, member, esdt
+OP05_CLOSE_RESERVE_SECONDS = 16  # sp218-session.py procedure_deadline reserve for op05 parts
+U_ENABLED_LIFETIME_SECONDS = 6000
+# Each enabled pair has a fresh genesis G. Windows are milliseconds from G;
+# execution must be in-window, while all later capture fits the process lifetime.
+U_FRAME_OFFSETS_SECONDS = {'01A': (1074, 1670), '01B': (1698, 2294),
+                           '01C': (2217, 2813), '01D': (2761, 3357)}
+U_STEP_START_SECONDS = {'01A': 1074, '01B': 1698, '01C': 2217, '01D': 2761}
+U_STEP_POLL_ATTEMPTS = {'01A':60,'01B':60,'01C':20,'01D':20}
+U_INTENT_EXPIRY_OFFSET_SECONDS = 3358
+U_TIMING_SHA256 = '50c9dad193ca0e3b474bc54231250b08652b70d9360816cbf9dbac288517b2aa'
+
+
+def verify_timing_template():
+    raw=Path(__file__).with_name('SP218_U_TIMING.json').read_bytes()
+    require(hashlib.sha256(raw).hexdigest()==U_TIMING_SHA256,'U timing template differs')
+    selected=json.loads(raw)
+    require(selected=={'schema':'sp218-u-enabled-timing-v1',
+            'applies_to':'each of 39 enabled pairs, each with its own genesis G',
+            'lifetime_seconds':U_ENABLED_LIFETIME_SECONDS,'setup_poll_attempts':U_STEP_POLL_ATTEMPTS,
+            'ordinary_poll_attempts':120,'stop_reserve_seconds':60,
+            'op05_close_reserve_seconds':OP05_CLOSE_RESERVE_SECONDS,
+            'proof_validity_milliseconds':596000,
+            'frames_G_plus_seconds':{k:list(v) for k,v in U_FRAME_OFFSETS_SECONDS.items()},
+            'step_start_G_plus_seconds':U_STEP_START_SECONDS,
+            'intent_expiry_G_plus_seconds':U_INTENT_EXPIRY_OFFSET_SECONDS,
+            'outer_session_timeout_seconds':5940,'paired_orchestrator_timeout_seconds':5940},
+            'U timing template or composer differs')
+    return selected
+
+
+verify_timing_template()
+
+
+def original_bound_seconds(io):
+    """One ordinary original through its final payer prestate; ordinary row uses 120 polls."""
+    attempts, interval = 120, 1
+    window = attempts * op01.HTTP_BOUND_SECONDS + max(0, attempts - 1) * interval
+    return U_ORDINARY_READS * op01.HTTP_BOUND_SECONDS + U_SIGN_BOUND_SECONDS + window
+
+
+def setup_original_bound_seconds(io, ident):
+    attempts, interval = min(io.poll_attempts,U_STEP_POLL_ATTEMPTS[ident]), io.poll_interval_seconds
+    window = attempts * op01.HTTP_BOUND_SECONDS + max(0, attempts - 1) * interval
+    return U_SETUP_READS * op01.HTTP_BOUND_SECONDS + U_SIGN_BOUND_SECONDS + window
+
+
+def setup_bound_seconds(io, first_verify_keys=0):
+    """01A-01D under this module's own bounds, per step."""
+    http, key = op01.HTTP_BOUND_SECONDS, op01.NATIVE_KEY_READS * op01.HTTP_BOUND_SECONDS
+    per_step = {}
+    for chosen in STEPS:
+        ident = chosen['id']
+        keys = U_VERIFY_KEYS[ident] if ident != '01A' else max(U_VERIFY_KEYS[ident], first_verify_keys)
+        seconds = (setup_original_bound_seconds(io,ident) + U_MATERIAL_CALLS[ident] * U_MATERIAL_BOUND_SECONDS +
+                   (U_PREDECESSOR_KEYS[ident] + keys) * key)
+        if ident == '01D':
+            seconds += (3 * http  # B_reg prestate heights
+                        + 2 * http + BREG_MAX_WALL_SECONDS + 5  # B_reg genesis reads and collector
+                        + (U_NATIVE_READY_KEYS + U_POSTFLIGHT_KEYS) * key)
+        per_step[ident] = seconds
+    return per_step
+
+
+def after_setup_seconds(io, segment):
+    """From the setup's last capture to the ordinary procedure's own budget check, then that budget."""
+    reserve = OP05_CLOSE_RESERVE_SECONDS if segment.get('op05_part') else 0
+    equalize = (2 + len(segment['wallets'])) * op01.HTTP_BOUND_SECONDS + original_bound_seconds(io)
+    return equalize + segment['planning_seconds'] - reserve
+
+
+def presign_budget(deadline, needed, stage):
+    """Time left before U's hard deadline against the time the remaining work may take."""
+    left = deadline - time.monotonic()
+    return {'stage': stage, 'needed_seconds': needed, 'left_seconds': round(left, 3),
+            'sufficient': left >= needed}
+
+
+def enabled_schedule_budget(io, deadline, after_setup):
+    """Bound funding, per-step execution header and final capture before funding is signed."""
+    now=time.time()
+    end=now+deadline-time.monotonic()
+    cursor=now+original_bound_seconds(io)
+    rows={}
+    bounds=setup_bound_seconds(io)
+    for ident in U_FRAME_OFFSETS_SECONDS:
+        attempts=min(io.poll_attempts,U_STEP_POLL_ATTEMPTS[ident])
+        receipt=attempts*op01.HTTP_BOUND_SECONDS+(attempts-1)*io.poll_interval_seconds
+        cursor=max(cursor,io.genesis_start+U_STEP_START_SECONDS[ident])
+        # 01C/01D predecessor reads happen before the signed material call.
+        before=(U_PREDECESSOR_KEYS[ident]*op01.NATIVE_KEY_READS*op01.HTTP_BOUND_SECONDS+
+                U_MATERIAL_CALLS[ident]*U_MATERIAL_BOUND_SECONDS+op01.HTTP_BOUND_SECONDS+
+                (3*op01.HTTP_BOUND_SECONDS if ident=='01D' else 0)+U_SIGN_BOUND_SECONDS+
+                2*op01.HTTP_BOUND_SECONDS+receipt)
+        proof_end=io.genesis_start+U_FRAME_OFFSETS_SECONDS[ident][1]
+        rows[ident]={'start_unix':cursor,'latest_receipt_unix':cursor+before,
+                     'proof_end_unix':proof_end,'margin_seconds':proof_end-cursor-before}
+        cursor+=bounds[ident]
+    final=cursor+after_setup
+    return {'stage':'after enforcement; before ordinary funding signature',
+            'needed_seconds':round(final-now,3),'left_seconds':round(end-now,3),
+            'per_step':rows,'final_margin_seconds':round(end-final,3),
+            'sufficient':final<=end and all(row['margin_seconds']>=0 for row in rows.values())}
+
+
+def remaining_setup_seconds(io, after_setup, first_verify_keys=0):
+    """Include any staged waits in the direct execute pre-sign lifetime guard."""
+    now=time.time()
+    cursor=now
+    for ident,seconds in setup_bound_seconds(io,first_verify_keys).items():
+        cursor=max(cursor,io.genesis_start+U_STEP_START_SECONDS[ident])+seconds
+    return cursor-now+after_setup
+
+
+def execute(plan, manifest, io, root, collector=op01, *, deadline, after_setup, enforcement_done=False):
+    """One irreversible sequence. All native reads are rooted by X74's collector.
+
+    deadline: U's hard deadline (monotonic); after_setup: seconds needed after 01D (after_setup_seconds)."""
     require(plan.get('chain_id')=='local-testnet' and plan.get('version')==1 and
             plan.get('steps')==STEPS and manifest.get('schema')!='sp218-upstream-reference-v1',
             'selected U setup plan or native arm differs')
@@ -42,15 +175,28 @@ def execute(plan, manifest, io, root, collector=op01):
     # C-META01: the OP01 enforcement gate itself (same function), before any
     # material read or signature: every shard and the metachain show N
     # consecutive committed V3 blocks of enforced epochs, or nothing is sent.
-    op01.await_enforcement(io,manifest,root)
+    if enforcement_done:
+        record=root.parent/'ENFORCEMENT.json'
+        require(record.is_file() and not record.is_symlink() and
+                json.loads(record.read_bytes()).get('status')=='ENFORCED; CONSECUTIVE ROUNDS COMMITTED',
+                'U pre-funding enforcement record absent; nothing signed')
+    else:
+        op01.await_enforcement(io,manifest,root)
     # The assembly is an immutable launch input. Every generated marker and
     # collector byte belongs to the pair's writable evidence tree.
     attempts=root/'ATTEMPTS'
     attempts.mkdir(mode=0o700,exist_ok=True)
     earlier={}
+    budgeted=False
     try:
         for chosen in STEPS:
             ident=chosen['id']
+            if isinstance(getattr(io,'genesis_start',None),int):
+                start=io.genesis_start+U_STEP_START_SECONDS[ident]
+                if time.time()<start:
+                    time.sleep(start-time.time())
+                require(time.time()<io.genesis_start+U_FRAME_OFFSETS_SECONDS[ident][1],
+                        'U proof frame expired before material; no signature')
             require(not (attempts/(ident+'.json')).exists(),
                     'previous U original may have been submitted: '+ident)
             folder=root/ident
@@ -71,11 +217,28 @@ def execute(plan, manifest, io, root, collector=op01):
                  'arguments':args,'nonce':{'selected':'final-prestate-nonce'},
                  'value':chosen['value'],'gas_price':io.gas_price(ident),
                  'gas_limit':io.gas_limit(ident,len(chosen['call'])+len('@'.join(args))+1),
-                 'poll_attempts':io.poll_attempts,'poll_interval_seconds':io.poll_interval_seconds,
+                 'poll_attempts':min(io.poll_attempts,U_STEP_POLL_ATTEMPTS[ident]),'poll_interval_seconds':io.poll_interval_seconds,
                  'observer':io.metachain_observer,'readbacks':io.readbacks(ident,material['sender'])}
             breg_pre=io.breg_prestate(manifest) if ident=='01D' else None
             if breg_pre is not None: collector.put_new(folder/'BREG-PREHEIGHTS.json',breg_pre)
             tx=collector.unsigned(row,plan,earlier,prestate)
+            if not budgeted:
+                # Before the first signature only: once 01A is signed the attempt never refuses on time.
+                per_step=setup_bound_seconds(io,len(material['verifyKeys']))
+                needed=(remaining_setup_seconds(io,after_setup,len(material['verifyKeys'])) if
+                        isinstance(getattr(io,'genesis_start',None),int) else sum(per_step.values())+after_setup)
+                budget=presign_budget(deadline,needed,'before 01A signature')
+                collector.put_new(root/'TIME-BUDGET.json',{**budget,'per_step_seconds':per_step,
+                                                           'after_setup_seconds':after_setup})
+                require(budget['sufficient'],
+                        'U time budget insufficient before the first signature; nothing signed')
+                budgeted=True
+            if isinstance(getattr(io,'genesis_start',None),int):
+                attempts=min(io.poll_attempts,U_STEP_POLL_ATTEMPTS[ident])
+                receipt=attempts*op01.HTTP_BOUND_SECONDS+(attempts-1)*io.poll_interval_seconds
+                require(time.time()+U_SIGN_BOUND_SECONDS+2*op01.HTTP_BOUND_SECONDS+receipt <=
+                        io.genesis_start+U_FRAME_OFFSETS_SECONDS[ident][1],
+                        'U execution cannot fit signed proof frame; nothing signed')
             signed,tx_hash=io.sign(chosen['signer_index'],tx)
             require(signed.get('sender')==material['sender'] and signed.get('nonce')==prestate['nonce'],
                     'U signer or prestate nonce differs')
@@ -145,7 +308,7 @@ def selected_token(capture, ticker):
 
 class UOpsIO(op01.NativeIO):
     """SP2-18 actor/material adapter to X74's unchanged OP01 transport."""
-    poll_attempts = 120  # Existing OP01 preseal template, not a retry count.
+    poll_attempts = 60  # 01A/B; 01C/D use 20; ordinary originals retain 120.
     poll_interval_seconds = 1
     metachain_observer = 'observer3'
 
@@ -182,9 +345,8 @@ class UOpsIO(op01.NativeIO):
         start = json.loads((self.package/'node/config/nodesSetup.json').read_bytes()).get('startTime')
         require(type(start) is int and start > 0 and start <= (2**64-1-597000)//1000,
                 'selected U certificate clock absent')
-        self.not_before = start*1000
-        self.not_after = self.not_before + 596000  # Selected synthetic profile; see material window test.
-        self.expiry = self.not_after + 1000
+        self.genesis_start = start
+        self.expiry = (start+U_INTENT_EXPIRY_OFFSET_SECONDS)*1000
         self.material_bin = self.package/'synthetic-material-tool'
         require(self.material_bin.is_file() and not self.material_bin.is_symlink(),
                 'sealed U material reader absent')
@@ -204,7 +366,9 @@ class UOpsIO(op01.NativeIO):
         return json.loads(raw)
 
     def material(self, ident, earlier, manifest, folder, collector):
-        nb,na,expiry = self.not_before,self.not_after,self.expiry
+        before,after=U_FRAME_OFFSETS_SECONDS[ident]
+        nb,na,expiry=(self.genesis_start+before)*1000,(self.genesis_start+after)*1000,self.expiry
+        require(na-nb==596000 and na<=expiry,'U selected proof frame differs')
         if ident == '01A':
             out = self.material_call('material','enrol',nb,na)
         else:
@@ -352,7 +516,7 @@ class UOpsIO(op01.NativeIO):
                 'genesis_meta_hash':genesis['observer3'],'domain_hex':identity[5].hex(),
                 'poll_attempts':120,'poll_interval_seconds':1,'max_scanned_blocks':128,
                 'max_replay_blocks':128,'max_requests':1024,'max_total_bytes':33554432,
-                'max_wall_seconds':240}
+                'max_wall_seconds':BREG_MAX_WALL_SECONDS}
         selected={**plan,'target_token':token,'breg_selection':choice}
         op01.put_new(folder/'BREG_SELECTION.json',{'token':token,'choice':choice})
         payload={'original_hash':tx_hash,'target_token':token,'capture':capture,
@@ -482,11 +646,30 @@ def run_pair_setup(assembly, manifest, manifest_hash, segment, keys, public, evi
     # Reserve is derived from the sealed 01D value and three measured 600M
     # limits at the selected 1G price. The owner pays the funding transfer fee.
     reserve=5_000_000_000_000_000_000+3*600_000_000*1_000_000_000
+    if arm=='candidate':
+        # The funding original is the candidate's first signature of this setup: the same budget, before it.
+        after_setup=after_setup_seconds(io,segment)
+        funding=presign_budget(deadline,original_bound_seconds(io)+sum(setup_bound_seconds(io).values())+after_setup,
+                               'before ordinary funding signature')
+        _new(evidence/'TIME-BUDGET-FUNDING.json',funding)
+        require(funding['sufficient'],'U time budget insufficient before the funding signature; nothing signed')
+        # The gate can consume a large part of the lifetime. Complete it before
+        # the first funding signature, then re-evaluate the whole budget.
+        op01.await_enforcement(io,manifest,evidence)
+        after_gate=presign_budget(deadline,original_bound_seconds(io)+sum(setup_bound_seconds(io).values())+after_setup,
+                                  'after enforcement; before ordinary funding signature')
+        _new(evidence/'TIME-BUDGET-AFTER-GATE.json',after_gate)
+        require(after_gate['sufficient'],'U time budget insufficient after enforcement; nothing signed')
+        if isinstance(getattr(io,'genesis_start',None),int):
+            frame_budget=enabled_schedule_budget(io,deadline,after_setup)
+            _new(evidence/'TIME-BUDGET-FRAMES.json',frame_budget)
+            require(frame_budget['sufficient'],'U proof-frame or final-capture budget insufficient before funding; nothing signed')
     fund=io.ordinary_original('ordinary-fund',owner,'donor',reserve,
                               evidence/'ordinary-fund',manifest)
     if arm=='candidate':
         captured=execute({'chain_id':'local-testnet','version':1,'steps':STEPS},manifest,io,
-                         evidence/'native-01A-01D')
+                         evidence/'native-01A-01D',deadline=deadline,after_setup=after_setup,
+                         enforcement_done=True)
         steps=[{'id':ident,'signer':'issuer','nonce':captured[ident]['tx']['nonce'],
                 'hash':captured[ident]['tx_hash']} for ident in ('01B','01C','01D')]
         b_hash=captured['01D']['tx_hash']

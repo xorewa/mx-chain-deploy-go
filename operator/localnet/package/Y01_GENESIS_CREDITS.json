@@ -1,0 +1,10 @@
+{
+  "schema": "y01-soak-only-genesis-credits-v1",
+  "scope": "synthetic-loopback-localnet-only",
+  "status": "PROPOSED_NOT_INSTALLED",
+  "source": "sealed OP01 F5 public roster and A1 credit amounts; separate genesis inventory",
+  "payers": [
+    {"soak_account_index": 4, "roster_index": 0, "member_index": 0, "shard": 0, "balance_source_op01_account_index": 1},
+    {"soak_account_index": 5, "roster_index": 1, "member_index": 0, "shard": 2, "balance_source_op01_account_index": 0}
+  ]
+}

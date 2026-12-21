@@ -33,15 +33,15 @@ def wait_native_health(snapshot, clock=time.monotonic, sleep=time.sleep):
         sleep(6)
 
 
-def stop_native_wrappers(entries, start):
-    """Stop our exact children, not their timeout wrappers. The native 600s
+def stop_native_wrappers(entries, start, runtime_seconds=600):
+    """Stop our exact children, not their timeout wrappers. The selected native
     cap and 5s escalation at the wrapper's own timeout remain in force.
     Missing/ambiguous child identity or any nonzero/late exit is a failure.
     """
     linux = LinuxProcesses()
     clean = True
     watched = []
-    deadline = start + 600
+    deadline = start + runtime_seconds
     for process, argv, cwd in entries:
         if process.poll() is not None:
             continue

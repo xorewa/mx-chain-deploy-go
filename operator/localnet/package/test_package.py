@@ -1131,7 +1131,7 @@ Round = 440
                         m.wait_live_window()
                         self.assertEqual(emitted[-1]['kind'],'runner-enforcement')
                         self.assertEqual(json.loads((work/'ENFORCEMENT.json').read_text())['status'],
-                                         'ENFORCED; CONSECUTIVE ROUNDS COMMITTED')
+                                         'ENFORCED; COMMITTED V3 BLOCKS WITHIN THE MISSED-ROUND ALLOWANCE')
                     else:
                         with self.assertRaisesRegex(ValueError,'DRWA enforcement not observed|lifecycle profile and sealed DRWA enforcement epoch differ'):
                             m.wait_live_window()

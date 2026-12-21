@@ -111,10 +111,10 @@ class SegmentsTest(unittest.TestCase):
         # Original reviewed blobs are from 310a006c9e3e71ca41fd6721553623ee035b3be4. role_restart.py carries the
         # signed a570381 native-grace description and the aa1c828 admitted NativeHistory across persisted restart.
         expected = {
-            'package/lifecycle/role_restart.py': 'd36e25c2d2ef16ff36880ec6599c03347515cc7821e49f720b1f7e26b2cdbf22',
+            'package/lifecycle/role_restart.py': '93f780254ab973e7e65af3bb61061a26c8386c7a8d388df680e3356d9c643b61',
             'package/lifecycle/restart_procedure.py': '02708ae55b98b3cec0bebb3b69be1b7112e10d84363eea472b2f6626e4880f5a',
             'package/lifecycle/ordinary-canonical.mjs': 'f224a65800c63f2d5988bb83de4ea29993666c22950086fa96cfabc28d487ba8',
-            'sp218_qualified_launch_startup_view.py': '8c66a0f14f9daebee2b93dd35fa7b5cf143ae3a3bd957cfd9d6ea30856fe050a',
+            'sp218_qualified_launch_startup_view.py': 'b613b0782bcba6a6144eef6d8f033341d10ee2d4ac3c757885cf1da68dd13bbb',
             'package/templates/monitor.sh': '0493ebbb0bf2f641ce65ba208aa7233c8fef020674cd61d6bd0f1022cc635694',
         }
         for name, digest in expected.items():
@@ -347,16 +347,17 @@ class SegmentsTest(unittest.TestCase):
             p=Path(tmp);m=p/'manifest.json';m.write_text('{}')
             o=p/'overrides';o.write_text('export LOCALNET_MAX_SECONDS=600\n')
             names=('sp218-session.py','role_restart.py','restart_procedure.py','sp218_restart.py',
-                   'sp218-u-setup.py','p7-op01-runner.py','p7-native-runner.py',
+                   'sp218-u-setup.py','SP218_U_TIMING.json','p7-op01-runner.py','p7-native-runner.py',
                    'p7-campaign-runner.py','op01-breg.py','op01-record-common.py')
             for n in names: (p/n).write_text('# inert')
             inventory=p/'ordinary-runtime.sha256';inventory.write_text(''.join(hashlib.sha256((p/n).read_bytes()).hexdigest()+'  '+n+'\n' for n in names))
             man.update(ordinary_runtime_sha256=hashlib.sha256(inventory.read_bytes()).hexdigest(),operator_env={'LOCAL_OVERRIDES':str(o)})
             step=launcher.sp213_step('sp218',man,m,'c'*64,p,'python3')
             self.assertEqual(step['timeout'],338)
-            self.assertEqual(launcher.sp213_step('sp218',
-                {**man,'sp218_feature_mode':'enabled','sp218_account_mode':'unmarked'},
-                m,'c'*64,p,'python3')['timeout'],540)
+            with self.assertRaisesRegex(SystemExit,'sealed lifetime selection'):
+                launcher.sp213_step('sp218',
+                    {**man,'sp218_feature_mode':'enabled','sp218_account_mode':'unmarked'},
+                    m,'c'*64,p,'python3')
             self.assertEqual(step['argv'][3],str(p/'sp218-session.py'))
             (p/'sp218-session.py').write_text('# changed')
             with self.assertRaises(SystemExit): launcher.sp213_step('sp218',man,m,'c'*64,p,'python3')
@@ -614,7 +615,7 @@ class SegmentsTest(unittest.TestCase):
                 self.assertFalse((fx.root/'manifest.json').exists())
             refused('restart-same')
             prefix='ordinary-runner-source/packages/multiversx-execution-driver/'
-            names=['sp218-session.py','sp218_restart.py','sp218-u-setup.py','p7-op01-runner.py',
+            names=['sp218-session.py','sp218_restart.py','sp218-u-setup.py','SP218_U_TIMING.json','p7-op01-runner.py',
                    'p7-native-runner.py','p7-campaign-runner.py','op01-breg.py','op01-record-common.py',
                    prefix+'sp218-canonical.mjs',prefix+'sp218-runner.mjs',prefix+'sp218-runner-core.mjs',
                    prefix+'sp218-pair-keys.mjs',prefix+'sp218-u-sign.mjs',

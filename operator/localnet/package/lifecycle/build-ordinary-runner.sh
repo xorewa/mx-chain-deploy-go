@@ -50,6 +50,7 @@ cp "$here/ordinary-runtime-inventory.py" "$assembly/ordinary-runtime-inventory.p
 if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
  cp "$here/role_restart.py" "$here/restart_procedure.py" "$here/sp218-session.py" "$here/sp218_restart.py" "$assembly/"
  cp "$here/../"{sp218-u-setup.py,p7-op01-runner.py,p7-native-runner.py,p7-campaign-runner.py,op01-breg.py,op01-record-common.py} "$assembly/"
+ cp "$here/../SP218_U_TIMING.json" "$assembly/"
 else
  cp "$here/role_restart.py" "$here/restart_procedure.py" "$here/composed_fault.py" "$assembly/"
 fi
@@ -59,7 +60,7 @@ python3 -I -B "$assembly/ordinary-runtime-inventory.py" create "$assembly"
  sha256sum run-ordinary.sh ordinary-runner-node.txt ordinary-runtime-inventory.py ordinary-runtime-inventory.json \
    role_restart.py restart_procedure.py
  if [[ -n "${DRWA_SP218_SEGMENT:-}" ]]; then
-  sha256sum sp218-session.py sp218_restart.py sp218-u-setup.py p7-op01-runner.py p7-native-runner.py p7-campaign-runner.py op01-breg.py op01-record-common.py
+  sha256sum sp218-session.py sp218_restart.py sp218-u-setup.py SP218_U_TIMING.json p7-op01-runner.py p7-native-runner.py p7-campaign-runner.py op01-breg.py op01-record-common.py
  else
   sha256sum composed_fault.py
  fi

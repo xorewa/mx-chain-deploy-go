@@ -1,4 +1,4 @@
-"""Offline: prepare.sh's OP01 four-step path accepts exactly the Round 55 Node and refuses every other one.
+"""Offline: prepare.sh's OP01 four-step path accepts exactly the selected signed Node.
 
 The four-step guards run in prepare.sh's own order with the reviewed test inputs. Only two digests are stubbed: the F5
 seal receipt and the Go toolchain binary, whose real bytes are not test data; every comparison is prepare.sh's own.
@@ -17,15 +17,16 @@ from test_package import HERE, load
 DATA = HERE / "testdata/op01-r1"
 R55 = "095c1e2cf16ea12fc1e31e754fa35ed22ec96d04"
 R55_TREE = "a7370acf6685df1f11c7b904c46b1c919e0ec4bb"
+SELECTED = json.loads((HERE / "node-pin.json").read_text())["commit"]
 R49 = "8fc4787aa65859ea1ecdd56529a3898854da8f7d"
 R49_TREE = "e29e2f09115cf3ca80269e342a5427d9ff3ee334"
 F5_SEAL = "cea4bf4c38c39d501714d478fbaf87c3a524ee643e2fd7edac1d8df1d6e6cbe2"
 GO_BIN = "95499375c24b610cdc9e3684cec920174ec4c4f3f66d35b4332107f0f7d3d27d"
-NODE_REFUSED = "OP01 requires its recorded Round 55 A1 node source"
+NODE_REFUSED = "OP01 selected Node or reviewed A1 provenance differs"
 PAST_NODE = "F5 builder signature differs"
 
 
-class Round55PrepareGuardTests(unittest.TestCase):
+class SelectedPrepareGuardTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -74,15 +75,15 @@ class Round55PrepareGuardTests(unittest.TestCase):
                    DRWA_P7_OP01_EXPECTED_NODE_COMMIT=node, **extra)
         return subprocess.run(["bash", str(script), *["/nonexistent"] * 6], capture_output=True, text=True, env=env)
 
-    def test_round55_node_passes_the_node_guard(self):
-        r = self.prepare(R55)
+    def test_selected_node_passes_the_node_guard(self):
+        r = self.prepare(SELECTED)
         self.assertEqual(r.returncode, 2, r.stderr)
         self.assertNotIn(NODE_REFUSED, r.stderr)
         self.assertNotIn("unbound variable", r.stderr)
         self.assertIn(PAST_NODE, r.stderr)
 
     def test_every_other_node_is_refused(self):
-        for node in (R49, "0" * 40, R55[:-1] + "e", R55.upper(), R55 + "0", "", "*"):
+        for node in (R49, R55, "0" * 40, SELECTED[:-1] + "e", SELECTED.upper(), SELECTED + "0", "", "*"):
             with self.subTest(node=node):
                 r = self.prepare(node)
                 self.assertEqual(r.returncode, 2, r.stderr)
@@ -100,20 +101,20 @@ class Round55PrepareGuardTests(unittest.TestCase):
                 self.assertEqual(text.count(f'"node_commit": "{R55}"'), 1)
                 (folder / "A1_GENESIS_CREDITS.json").write_text(
                     text.replace(f'"node_commit": "{R55}"', f'"node_commit": "{commit}"'))
-                r = self.prepare(R55, folder / "prepare.sh")
+                r = self.prepare(SELECTED, folder / "prepare.sh")
                 self.assertEqual(r.returncode, 2, r.stderr)
                 self.assertIn(NODE_REFUSED, r.stderr)
 
     def test_op01_genesis_is_an_explicit_selection(self):
         self.signed_builder()
         past = "P7 procedures require a regular pinned archive"
-        r = self.prepare(R55, DRWA_P7_OP01_GENESIS_START="1797546600")
+        r = self.prepare(SELECTED, DRWA_P7_OP01_GENESIS_START="1797546600")
         self.assertEqual(r.returncode, 2, r.stderr)
         self.assertIn(past, r.stderr)
         for selected in (None, "", "0", "179754660", "01797546600", "1797546600.5", "now", "17975466000"):
             with self.subTest(genesis=selected):
                 extra = {} if selected is None else {"DRWA_P7_OP01_GENESIS_START": selected}
-                r = self.prepare(R55, **extra)
+                r = self.prepare(SELECTED, **extra)
                 self.assertEqual(r.returncode, 2, r.stderr)
                 self.assertIn("OP01 requires an explicit selected genesis clock", r.stderr)
                 self.assertNotIn(past, r.stderr)

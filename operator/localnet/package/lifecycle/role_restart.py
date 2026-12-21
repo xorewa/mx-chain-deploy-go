@@ -39,6 +39,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shlex
 import signal
 import subprocess
 import time
@@ -400,8 +401,38 @@ def native_runtime_seconds(manifest):
     if sha256(raw) != want:
         raise RestartRefused('runtime limit unavailable: local-overrides.sh differs from the sealed member')
     values = RUNTIME_LIMIT.findall(raw.decode(errors='replace'))
-    if len(values) != 1 or not re.fullmatch('[0-9]{1,3}', values[0]) or not 1 <= int(values[0]) <= 600:
-        raise RestartRefused('runtime limit unavailable: LOCALNET_MAX_SECONDS is not one value in 1..600')
+    enabled=(manifest.get('sp218_feature_mode')=='enabled' and manifest.get('sp218_account_mode')=='unmarked')
+    if enabled:
+        profile=Path(manifest['package_root'])/'soak/runtime-seconds'
+        scope=Path(manifest['package_root'])/'soak/runtime-scope'
+        expected=(f'export LOCALNET_MAX_SECONDS=6000\n',
+                  'export LOCALNET_RUNTIME_PROFILE=package-u\n',
+                  f'export LOCALNET_SOAK_PROFILE_FILE={shlex.quote(str(profile))}\n',
+                  'export LOCALNET_SOAK_PROFILE_SHA256=46251acfc71ec25370b9130041437638dd8bb98c6ce57a89d869f39d826358d5\n',
+                  f'export LOCALNET_RUNTIME_SCOPE_FILE={shlex.quote(str(scope))}\n',
+                  'export LOCALNET_RUNTIME_SCOPE_SHA256=762e9e172482f8d25b18703c1a9a8440ff64edf8383b540aa89c2f9ce8574cbe\n')
+        if (values!=['6000'] or any(raw.decode().count(line)!=1 for line in expected) or
+                profile.is_symlink() or not profile.is_file() or profile.read_bytes()!=b'6000\n' or
+                manifest['members'].get('soak/runtime-seconds')!=
+                {'sha256':'46251acfc71ec25370b9130041437638dd8bb98c6ce57a89d869f39d826358d5','bytes':5} or
+                scope.is_symlink() or not scope.is_file() or scope.read_bytes()!=b'package-u\n' or
+                manifest['members'].get('soak/runtime-scope')!=
+                {'sha256':'762e9e172482f8d25b18703c1a9a8440ff64edf8383b540aa89c2f9ce8574cbe','bytes':10}):
+            raise RestartRefused('selected U runtime profile differs')
+        return 6000
+    if (len(values) != 1 or not re.fullmatch('[0-9]{1,4}', values[0]) or int(values[0]) not in (600, 3600) or
+            (Path(manifest['package_root'])/'soak/runtime-scope').exists() or
+            'soak/runtime-scope' in manifest.get('members', {}) or
+            any('LOCALNET_RUNTIME_PROFILE='+name in raw.decode() for name in ('soak','package-u'))):
+        raise RestartRefused('runtime limit unavailable: LOCALNET_MAX_SECONDS is not one value in selected 600/3600 s limits')
+    if int(values[0]) == 3600:
+        launcher = Path(manifest['package_root']).parent / 'pinned/node-source/scripts/testnet/include/terminal.sh'
+        if not launcher.is_file() or not (
+                '"$seconds" -le 3600' in launcher.read_text() or
+                all(part in launcher.read_text() for part in (
+                    'local limit=3600', 'case ${LOCALNET_RUNTIME_PROFILE:-legacy} in',
+                    'legacy|op01) ;;', '"$seconds" -le "$limit"'))):
+            raise RestartRefused('runtime limit unavailable: selected Node launcher does not admit 3600 s')
     return int(values[0])
 
 
@@ -409,9 +440,9 @@ def wrapped(argv, seconds):
     return TIMEOUT_WRAPPER + ['%ds' % seconds] + list(argv)
 
 
-def require_wrapper(argv):
-    if list(argv[:3]) != TIMEOUT_WRAPPER or len(argv) < 5 or not re.fullmatch('[1-9][0-9]{0,2}s', argv[3]) or \
-            int(argv[3][:-1]) > 600:
+def require_wrapper(argv, max_seconds=600):
+    if list(argv[:3]) != TIMEOUT_WRAPPER or len(argv) < 5 or not re.fullmatch('[1-9][0-9]{0,4}s', argv[3]) or \
+            int(argv[3][:-1]) > max_seconds:
         raise RestartRefused('a node start without the native /usr/bin/timeout runtime limit is refused')
 
 
@@ -534,6 +565,7 @@ class LinuxProcesses:
 
     def __init__(self, env=None):
         self.env = dict(os.environ if env is None else env)
+        self.allowed_runtime_seconds = 600
         self.watches = {}       # (pid, start ticks) -> the pidfd of a process this layer signalled; None once exited
 
     def identity(self, path):
@@ -654,7 +686,7 @@ class LinuxProcesses:
         return False
 
     def start(self, argv, cwd, log_path):
-        require_wrapper(argv)
+        require_wrapper(argv,self.allowed_runtime_seconds)
         with open(log_path, 'xb') as log:
             return subprocess.Popen(argv, cwd=cwd, env=self.env, stdin=subprocess.DEVNULL, stdout=log,
                                     stderr=subprocess.STDOUT, start_new_session=True)
@@ -725,6 +757,8 @@ class RoleRestarter:
         self.replacements = []
         self.timing = {}
         self.runtime_seconds = native_runtime_seconds(manifest)
+        if isinstance(processes,LinuxProcesses):
+            processes.allowed_runtime_seconds=self.runtime_seconds
 
     def static(self, role_id):
         kind, index, role = role_entry(self.manifest, role_id)
@@ -773,7 +807,7 @@ class RoleRestarter:
         if old.get('exe') != image or old['argv'] not in (s['argv'][start:], s['new_argv'][start:]):
             raise RestartRefused('running command differs from the sealed role argv: ' + role_id)
         new_argv = wrapped(s['new_argv'], self.runtime_seconds)
-        require_wrapper(new_argv)
+        require_wrapper(new_argv,self.runtime_seconds)
         before = self.status(s['rest_port'])
         if not before or type(before.get('erd_highest_final_nonce')) is not int:
             raise RestartRefused('role status unavailable before restart: ' + role_id)

@@ -548,11 +548,28 @@ def session_phases(man, mode):
 
 
 def native_runtime_seconds(path):
-    """scripts/testnet/include/terminal.sh nativeRuntimeLimit: LOCALNET_MAX_SECONDS, one value in 1..600."""
-    values = re.findall(r"export LOCALNET_MAX_SECONDS=([^\s]*)", Path(path).read_text())
-    if len(values) != 1 or not re.fullmatch("[0-9]{1,3}", values[0]) or not 1 <= int(values[0]) <= 600:
-        raise SystemExit("SP2-13 refused: LOCALNET_MAX_SECONDS is not one value in 1..600")
-    return int(values[0])
+    """Only the exact U member may select the Node package-u launcher profile."""
+    import shlex
+    path=Path(path)
+    raw=path.read_text()
+    values=re.findall(r"(?m)^export LOCALNET_MAX_SECONDS=([^\s]*)$",raw)
+    if len(values)!=1:
+        raise SystemExit('SP2-18 runtime limit absent or repeated')
+    scope=path.parent/'soak/runtime-scope'
+    if values==['600'] and 'LOCALNET_RUNTIME_PROFILE=' not in raw and not scope.exists():
+        return 600
+    profile=path.parent/'soak/runtime-seconds'
+    expected=('export LOCALNET_MAX_SECONDS=6000\n',
+              'export LOCALNET_RUNTIME_PROFILE=package-u\n',
+              f'export LOCALNET_SOAK_PROFILE_FILE={shlex.quote(str(profile))}\n',
+              'export LOCALNET_SOAK_PROFILE_SHA256=46251acfc71ec25370b9130041437638dd8bb98c6ce57a89d869f39d826358d5\n',
+              f'export LOCALNET_RUNTIME_SCOPE_FILE={shlex.quote(str(scope))}\n',
+              'export LOCALNET_RUNTIME_SCOPE_SHA256=762e9e172482f8d25b18703c1a9a8440ff64edf8383b540aa89c2f9ce8574cbe\n')
+    if (values!=['6000'] or any(raw.count(line)!=1 for line in expected) or
+            profile.is_symlink() or not profile.is_file() or profile.read_bytes()!=b'6000\n' or
+            scope.is_symlink() or not scope.is_file() or scope.read_bytes()!=b'package-u\n'):
+        raise SystemExit('SP2-18 selected U runtime profile differs')
+    return 6000
 
 
 def sp213_step(name, man, manifest_path, digest, out, python):
