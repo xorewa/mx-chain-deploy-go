@@ -30,6 +30,7 @@ REFERENCE = "5123176d1fa9237e52df2680d4e8bbcdc3ceb11a"
 SHARDS = (0, 1, 2, META)
 WALLETS = ("issuer", "same", "remote1", "remote2")
 CONTRACTS = ("A.second", "A.first", "C.second", "C.first")
+PLAIN_ESDT_TRANSFER = "plain-esdt-transfer"
 FINALIZED_V3_ALLSFT = "allsft-roles-finalized-v3"
 ROLE_SLOTS = ("observer0", "validator2", "observer1", "validator4",
               "observer2", "validator6", "observer3", "validator0")
@@ -499,6 +500,14 @@ def segments():
                                before=(balance("issuer",a,0,986),balance("same",a,0,0),balance("issuer",c,0,986),balance("same",c,0,0)),
                                after=(balance("issuer",a,0,985),balance("same",a,0,1),balance("issuer",c,0,985),balance("same",c,0,1))))
     add("ac-control",control,("issuer","same","remote2"))
+    # One standalone ordinary FT case, with no guardian, relayer, role
+    # mutation or DRWA operation. The fresh issue supplies both wallet-to-
+    # wallet transfers; the second crosses from shard 0 to shard 1.
+    add(PLAIN_ESDT_TRANSFER,
+        [original["A"],
+         transfer("plain.esdt.same",a,"same",7,1000,0),
+         transfer("plain.esdt.cross",a,"remote1",7,993,0)],
+        ("issuer","same","remote1"))
     # Separate guardian packages retain their original native operations.
     # A guarded ordinary transfer and an active replacement each get a
     # native activation wait in their own segment.
@@ -582,6 +591,13 @@ def segments():
             dict(id="after_reassignment",kind="checkpoint",reads=snapshot),
             transfer("A.post."+typ,a,dest,7,993,7,relayer=relayer)],wallets)
     return output
+
+
+def package_u_cases():
+    """Fresh enabled/disabled pairs for every selected ordinary segment."""
+    return [dict(case=f"{mode}.unmarked.{name}", segment=name, feature=mode,
+                 account="unmarked", arms="upstream,candidate", fresh_genesis="Y")
+            for mode in ("disabled", "enabled") for name in segments()]
 
 
 def segment(name):
@@ -2322,11 +2338,23 @@ def prefix_projection(records, manifest_bytes, launcher, restart_record=None, ma
 
 
 def compare_segment_results(before, after):
+    plain = before.get("segment") == PLAIN_ESDT_TRANSFER or after.get("segment") == PLAIN_ESDT_TRANSFER
+    label = "plain unguarded ESDTTransfer" if plain else "matched ordinary segment"
+    if plain:
+        expected = ["A", "plain.esdt.same", "plain.esdt.cross"]
+        def identities(value):
+            rows = value.get("results")
+            require(isinstance(rows, list) and all(isinstance(row, (list, tuple)) and len(row) == 2
+                                                   for row in rows), label + " step roster differs")
+            return [row[0] for row in rows]
+        require(before.get("segment") == after.get("segment") == PLAIN_ESDT_TRANSFER and
+                identities(before) == identities(after) == expected,
+                label + " step roster differs")
     for key in ("segment","wallets","network","funding","results"):
         require(key in before and key in after and before[key]==after[key],
-                "matched ordinary segment equivalence differs: "+key)
+                label + " equivalence differs: " + key)
     require(before.get("setup_token_state_sha256")==after.get("setup_token_state_sha256"),
-            "matched ordinary setup token state differs")
+            label + " setup token state differs")
     return True
 
 def main():

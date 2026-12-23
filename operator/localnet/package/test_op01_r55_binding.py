@@ -83,7 +83,11 @@ class SelectedPrepareGuardTests(unittest.TestCase):
         self.assertIn(PAST_NODE, r.stderr)
 
     def test_every_other_node_is_refused(self):
-        for node in (R49, R55, "0" * 40, SELECTED[:-1] + "e", SELECTED.upper(), SELECTED + "0", "", "*"):
+        # One changed last character; "e" itself when the pin ends in another character (a pin ending in "e"
+        # would otherwise make this case the selected Node).
+        changed = SELECTED[:-1] + ("e" if SELECTED[-1] != "e" else "f")
+        self.assertNotEqual(changed, SELECTED)
+        for node in (R49, R55, "0" * 40, changed, SELECTED.upper(), SELECTED + "0", "", "*"):
             with self.subTest(node=node):
                 r = self.prepare(node)
                 self.assertEqual(r.returncode, 2, r.stderr)

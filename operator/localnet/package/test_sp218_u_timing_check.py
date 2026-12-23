@@ -10,7 +10,13 @@ timing=importlib.util.module_from_spec(spec);spec.loader.exec_module(timing)
 class CohortTimingTest(unittest.TestCase):
     def test_separate_enabled_and_disabled_cohorts_from_selected_runner(self):
         rows=timing.census()
-        self.assertEqual(len(rows),39)
+        self.assertEqual(len(rows),40)
+        sequence=(timing.HERE/'SP218_U_RUN_SEQUENCE.md').read_text()
+        self.assertIn('All 80 pairs execute their selected ordinary segment.',sequence)
+        with patch.object(timing.Path,'read_text',return_value=sequence.replace('Selected pairs: 80.',
+                                                                                 'Selected pairs: 78.')):
+            with self.assertRaises(AssertionError):
+                timing.census()
         self.assertEqual((min(r['disabled_latest_start_G_plus_at600'] for r in rows),
                           max(r['disabled_latest_start_G_plus_at600'] for r in rows)),(155,399))
         self.assertEqual((min(r['enabled_candidate_min_lifetime'] for r in rows),

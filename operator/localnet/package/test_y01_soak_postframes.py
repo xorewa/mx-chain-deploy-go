@@ -164,6 +164,38 @@ class PostFrames(test_y01_soak_frames.CandidateFrames):
         with self.assertRaisesRegex(ValueError, 'certificates refused or expired'):
             M.materialize(self.packet, 'M1', evidence, now, lambda _: True)
 
+    def test_activation_data_is_the_four_argument_call_in_order(self):
+        # Owner entry 349: the experimental call is
+        # DRWAActivateProgram(token_id, genesis_ceb, certificates, materials_frame),
+        # superseding the three-argument form. The original's data carries
+        # exactly these four arguments in this order, and the operation
+        # binding checked against the final predecessor records is given the
+        # same four.
+        now = (self.g + 4500) * 1000
+        evidence = self.evidence('M1')
+        genesis = '11' * 32
+        materials = M.records.frame(b'SYNTHETIC-FIXTURE', b'SECOND-MATERIAL').hex()
+        cert = M.records.frame(b'id', b'hash', b'version',
+                               (now - 1000).to_bytes(8, 'big'),
+                               (now + 1000).to_bytes(8, 'big'), b'positions', b'signatures')
+        certificates = M.records.frame(cert, cert, cert).hex()
+        evidence.update({'genesis_ceb_hex': genesis, 'materials_hex': materials,
+                         'certificates_hex': certificates})
+        asked = []
+        body = M.materialize(self.packet, 'M1', evidence, now,
+                             lambda claim: asked.append(claim) or True)
+        function, *arguments = __import__('base64').b64decode(body['data']).decode().split('@')
+        self.assertEqual(function, 'DRWAActivateProgram')
+        self.assertEqual(arguments, [self.token, genesis, certificates, materials])
+        bindings = [claim for claim in asked if claim.get('kind') == 'operation-binding']
+        self.assertEqual(len(bindings), 1)
+        self.assertEqual(bindings[0]['arguments_hex'], arguments)
+        checked = [claim for claim in asked if claim.get('kind') == 'activation-certificates']
+        self.assertEqual(len(checked), 1)
+        self.assertEqual(checked[0]['materials_hex'], materials)
+        self.assertEqual(checked[0]['genesis_ceb_hex'], genesis)
+        self.assertEqual(checked[0]['certificates_hex'], certificates)
+
     def test_wrong_tuple_expiry_and_missing_predecessor_refuse(self):
         evidence = self.evidence('R1')
         evidence['node_commit'] = 'f' * 40

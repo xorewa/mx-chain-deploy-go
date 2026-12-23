@@ -141,7 +141,7 @@ class SegmentsTest(unittest.TestCase):
 
     def test_all_are_genesis_local_and_fit_budget(self):
         segments=obs.segments()
-        self.assertEqual(len(segments),39)
+        self.assertEqual(len(segments),40)
         covered=set()
         for name,segment in segments.items():
             self.assertLessEqual(segment['planning_seconds'],338)
@@ -174,6 +174,7 @@ class SegmentsTest(unittest.TestCase):
         segments=obs.segments()
         families=('nft','sft','meta','dnft','dsft','dmeta','allsft','alldnft','alldsft','alldmeta')
         expected={'ac-supply','ac-pause','ac-roles','ac-control','role-mode-config',
+                  'plain-esdt-transfer',
                   'ac-contract-async','ac-contract-refund',
                   'restart-same','restart-cross','restart-relay',
                   'guardian-active','guardian-transfer','guardian-delayed',
@@ -182,6 +183,17 @@ class SegmentsTest(unittest.TestCase):
         expected.update(f'{family}-{kind}' for family in families for kind in ('metadata','roles'))
         expected.update(f'reassignment-{route}' for route in ('same','cross','relay'))
         self.assertEqual(set(segments),expected)
+        plain=segments['plain-esdt-transfer']
+        self.assertEqual(plain['wallets'],['issuer','same','remote1'])
+        self.assertEqual([step['id'] for step in plain['steps']],
+                         ['A','plain.esdt.same','plain.esdt.cross'])
+        self.assertEqual([step['function'] for step in plain['steps']],
+                         ['issue','ESDTTransfer','ESDTTransfer'])
+        self.assertTrue(all(step['guardian'] is None and step['relayer'] is None
+                            for step in plain['steps']))
+        self.assertEqual([step['receiver'] for step in plain['steps'][1:]],
+                         ['same','remote1'])
+        self.assertLess(plain['planning_seconds'],plain['seconds'])
         self.assertEqual([s['id'] for s in segments['role-mode-config']['steps']],
                          [*obs.ROLE_SLOTS,'selected-config'])
         self.assertTrue(all(s['kind']=='role-mode' for s in segments['role-mode-config']['steps']))

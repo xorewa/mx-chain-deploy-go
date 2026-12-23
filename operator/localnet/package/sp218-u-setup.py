@@ -57,7 +57,7 @@ U_FRAME_OFFSETS_SECONDS = {'01A': (1074, 1670), '01B': (1698, 2294),
 U_STEP_START_SECONDS = {'01A': 1074, '01B': 1698, '01C': 2217, '01D': 2761}
 U_STEP_POLL_ATTEMPTS = {'01A':60,'01B':60,'01C':20,'01D':20}
 U_INTENT_EXPIRY_OFFSET_SECONDS = 3358
-U_TIMING_SHA256 = '50c9dad193ca0e3b474bc54231250b08652b70d9360816cbf9dbac288517b2aa'
+U_TIMING_SHA256 = '297c7b4173537b4d2efbd6bba31f44e8fca025865883d3b2f4a105842edcce0c'
 
 
 def verify_timing_template():
@@ -65,7 +65,7 @@ def verify_timing_template():
     require(hashlib.sha256(raw).hexdigest()==U_TIMING_SHA256,'U timing template differs')
     selected=json.loads(raw)
     require(selected=={'schema':'sp218-u-enabled-timing-v1',
-            'applies_to':'each of 39 enabled pairs, each with its own genesis G',
+            'applies_to':'each of 40 enabled pairs, each with its own genesis G',
             'lifetime_seconds':U_ENABLED_LIFETIME_SECONDS,'setup_poll_attempts':U_STEP_POLL_ATTEMPTS,
             'ordinary_poll_attempts':120,'stop_reserve_seconds':60,
             'op05_close_reserve_seconds':OP05_CLOSE_RESERVE_SECONDS,
